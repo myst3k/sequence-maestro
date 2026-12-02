@@ -67,28 +67,25 @@ pub async fn account_details(client: &Sequence, ids: &[String]) -> Result<Vec<Ac
     Ok(out)
 }
 
-/// Per-account AVAILABLE balances in cents (held funds aren't spendable). No
-/// balance object is $0 (an empty pod); a balance the API couldn't read, or an
-/// unreadable account, is a hard error, never a silent $0.
+/// Per-account TOTAL balances in cents. Not available: a bill's own charge often
+/// holds a day or two before its due date, and reading that as an empty pod
+/// funds the bill twice. No balance object is $0 (an empty pod); a balance the
+/// API couldn't read, or an unreadable account, is a hard error, never a silent $0.
 pub async fn balances(client: &Sequence, ids: &[String]) -> Result<HashMap<String, i64>, Error> {
     let details = account_details(client, ids).await?;
     let mut out = HashMap::with_capacity(ids.len());
     for (id, a) in ids.iter().zip(details) {
-        out.insert(id.clone(), available_cents(id, a.balance.as_ref())?);
+        out.insert(id.clone(), balance_cents(id, a.balance.as_ref())?);
     }
     Ok(out)
 }
 
-fn available_cents(id: &str, b: Option<&Balance>) -> Result<i64, Error> {
+fn balance_cents(id: &str, b: Option<&Balance>) -> Result<i64, Error> {
     let Some(b) = b else { return Ok(0) };
     if let Some(code) = &b.error {
         return Err(format!("balance unavailable for {id}: {code}").into());
     }
-    match (b.available_balance_in_cents, b.balance_in_cents) {
-        (Some(avail), _) => Ok(avail),
-        (None, None) => Ok(0),
-        (None, Some(_)) => Err(format!("available balance missing for {id}").into()),
-    }
+    Ok(b.balance_in_cents.unwrap_or(0))
 }
 
 /// Every transfer for `account_id` matching `params`, across all pages.
@@ -301,25 +298,19 @@ mod tests {
     }
 
     #[test]
-    fn balance_uses_available_not_total() {
-        let b = bal(Some(7_000), Some(10_000), None);
-        assert_eq!(available_cents("pod", Some(&b)).unwrap(), 7_000);
+    fn held_funds_still_count_toward_the_balance() {
+        let b = bal(Some(1_000), Some(6_000), None);
+        assert_eq!(balance_cents("pod", Some(&b)).unwrap(), 6_000);
     }
 
     #[test]
     fn balance_error_is_a_hard_error() {
         let b = bal(None, None, Some("BALANCE_UNAVAILABLE"));
-        assert!(available_cents("pod", Some(&b)).is_err());
-    }
-
-    #[test]
-    fn total_without_available_is_a_hard_error() {
-        let b = bal(None, Some(10_000), None);
-        assert!(available_cents("pod", Some(&b)).is_err());
+        assert!(balance_cents("pod", Some(&b)).is_err());
     }
 
     #[test]
     fn no_balance_object_is_zero() {
-        assert_eq!(available_cents("pod", None).unwrap(), 0);
+        assert_eq!(balance_cents("pod", None).unwrap(), 0);
     }
 }
