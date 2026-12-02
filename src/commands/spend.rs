@@ -59,22 +59,20 @@ pub async fn run(
         .filter(|a| a.account_type == AccountType::Pod && a.name.to_lowercase().contains(&needle))
         .collect();
 
-    // Both spend channels in the window, fanned out per pod (concurrent).
+    // Both spend channels in the window, fanned out per pod (concurrent). A pod we
+    // can't read fails the report: shown as "no spend" it would read as truth.
     let from = Timestamp::now() - (i64::from(days) * 24).hours();
-    let fetched = futures::future::join_all(pods.iter().map(|a| {
-        let pod_id = a.id.clone();
-        async move {
-            (
-                fetch::card_transactions_since(client, &pod_id, from)
-                    .await
-                    .unwrap_or_default(),
-                fetch::outgoing_transfers_since(client, &pod_id, from)
-                    .await
-                    .unwrap_or_default(),
-            )
-        }
+    let fetched = futures::future::try_join_all(pods.iter().map(|a| async move {
+        let read = async {
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>((
+                fetch::card_transactions_since(client, &a.id, from).await?,
+                fetch::outgoing_transfers_since(client, &a.id, from).await?,
+            ))
+        };
+        read.await
+            .map_err(|e| format!("could not read spend for {}: {e}", a.name))
     }))
-    .await;
+    .await?;
 
     let mut spends: Vec<PodSpend> = pods
         .into_iter()
