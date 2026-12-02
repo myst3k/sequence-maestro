@@ -289,7 +289,7 @@ mod tests {
         // money up to the target is this cycle's — not reserved (else need doubles)
         assert_eq!(reserved_cents(50_000, 0, 50_000, 50_000), 0); // at target (due day)
         assert_eq!(reserved_cents(50_000, 0, 45_000, 50_000), 0); // below target
-                                                                  // surplus above a low (just-rolled) target is the pending debit -> reserve it
+        // surplus above a low (just-rolled) target is the pending debit -> reserve it
         assert_eq!(reserved_cents(50_000, 0, 50_000, 0), 50_000);
         assert_eq!(reserved_cents(50_000, 0, 50_000, 8_000), 42_000);
         // debit already cleared (>= half seen) -> nothing, regardless of surplus

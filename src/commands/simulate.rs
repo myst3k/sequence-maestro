@@ -7,7 +7,7 @@ use colored::Colorize;
 use sequence_rs::Sequence;
 
 use crate::config::Config;
-use crate::engine::{assess_with, render, SimInput};
+use crate::engine::{SimInput, assess_with, render};
 use crate::money::dollars;
 use crate::state::Onboarding;
 

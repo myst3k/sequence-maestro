@@ -5,11 +5,11 @@
 use std::collections::HashMap;
 
 use crate::money::dollars as money;
+use sequence_rs::Sequence;
 use sequence_rs::model::account::{AccountId, AccountNode};
 use sequence_rs::model::rule::{
     PercentageTarget, RuleAction, RuleActionKind, TransferCapPeriod, Trigger,
 };
-use sequence_rs::Sequence;
 
 fn cap_period(p: &TransferCapPeriod) -> &'static str {
     match p {
@@ -96,12 +96,11 @@ pub async fn run(
         let mut hit = name_hit;
         for step in &rule.steps {
             for a in &step.actions {
-                if let Some(f) = &needle {
-                    if node(&a.base.source, &names).to_lowercase().contains(f)
-                        || node(&a.base.destination, &names).to_lowercase().contains(f)
-                    {
-                        hit = true;
-                    }
+                if let Some(f) = &needle
+                    && (node(&a.base.source, &names).to_lowercase().contains(f)
+                        || node(&a.base.destination, &names).to_lowercase().contains(f))
+                {
+                    hit = true;
                 }
                 lines.push(describe(a, &names));
             }

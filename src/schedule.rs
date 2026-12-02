@@ -3,8 +3,8 @@
 //! so downstream counts actual paydays. Weekend paydays shift EARLIER to the
 //! preceding Friday (paychecks never arrive later). Pure date math.
 
-use jiff::civil::{Date, Weekday};
 use jiff::ToSpan;
+use jiff::civil::{Date, Weekday};
 use serde::{Deserialize, Serialize};
 
 /// `day` of `month`'s month, clamped to its length (so `31` works in every

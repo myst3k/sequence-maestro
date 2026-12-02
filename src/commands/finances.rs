@@ -3,8 +3,8 @@
 
 use crate::fetch;
 use crate::money::dollars;
-use sequence_rs::model::account::AccountType;
 use sequence_rs::Sequence;
+use sequence_rs::model::account::AccountType;
 
 pub async fn run(client: &Sequence) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let accounts = fetch::accounts(client).await?;

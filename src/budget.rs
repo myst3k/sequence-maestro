@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use sequence_rs::model::account::{AccountId, AccountSummary, AccountType};
 use sequence_rs::model::rule::{Rule, RuleActionKind, RuleStatus};
 
-use crate::derive::{derive_bill, is_group_marker, parse, parse_scheme, DueDay, Frequency, Parsed};
+use crate::derive::{DueDay, Frequency, Parsed, derive_bill, is_group_marker, parse, parse_scheme};
 use crate::model::{Bill, Budget, Category};
 use crate::money::dollars;
 use crate::state::State;
@@ -253,16 +253,14 @@ pub fn drift_warnings(accounts: &[AccountSummary], flows: &[Flow]) -> Vec<String
         if matches!(
             freq,
             Frequency::Month | Frequency::Quarter | Frequency::Year | Frequency::Hold
-        ) {
-            if let Some(max_t) = targeting.iter().filter_map(|f| f.target_cents).max() {
-                if max_t < amount {
-                    out.push(format!(
-                        "{name}: rule tops up to {} but the pod declares {} — the rule will underfund it",
-                        dollars(max_t),
-                        dollars(amount)
-                    ));
-                }
-            }
+        ) && let Some(max_t) = targeting.iter().filter_map(|f| f.target_cents).max()
+            && max_t < amount
+        {
+            out.push(format!(
+                "{name}: rule tops up to {} but the pod declares {} — the rule will underfund it",
+                dollars(max_t),
+                dollars(amount)
+            ));
         }
     }
     out

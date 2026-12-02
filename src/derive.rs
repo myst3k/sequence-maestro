@@ -58,10 +58,10 @@ pub fn parse(name: &str) -> Parsed {
     if is_group_marker(trimmed) {
         let mut g = trimmed[2..].trim();
         // Tolerate a leftover `(total/half)` suffix during migration.
-        if g.ends_with(')') {
-            if let Some(open) = g.rfind('(') {
-                g = g[..open].trim();
-            }
+        if g.ends_with(')')
+            && let Some(open) = g.rfind('(')
+        {
+            g = g[..open].trim();
         }
         return Parsed::Category {
             name: g.to_string(),

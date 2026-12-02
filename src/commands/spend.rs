@@ -6,10 +6,10 @@
 
 use colored::Colorize;
 use jiff::{Timestamp, ToSpan};
+use sequence_rs::Sequence;
 use sequence_rs::model::account::{AccountSummary, AccountType};
 use sequence_rs::model::transaction::{CardTransactionSubtype, Transaction};
 use sequence_rs::model::transfer::{Transfer, TransferDirection, TransferStatus};
-use sequence_rs::Sequence;
 
 use crate::cards::{
     ach_outflow_cents, declared_monthly_cents, is_spend, monthly_run_rate_cents,
@@ -249,7 +249,9 @@ fn report_vs_budget(onboarding: &Onboarding, spends: &[PodSpend], days: u32) {
         }
     }
     let footer = if days < 90 {
-        format!("(card + ACH spend; rates projected from a {days}d window — use `--days 90` for a steadier figure)")
+        format!(
+            "(card + ACH spend; rates projected from a {days}d window — use `--days 90` for a steadier figure)"
+        )
     } else {
         format!("(card + ACH spend; rates projected from a {days}d window)")
     };

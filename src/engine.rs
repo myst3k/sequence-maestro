@@ -3,12 +3,12 @@
 
 use std::collections::HashMap;
 
-use jiff::civil::Date;
 use jiff::ToSpan;
+use jiff::civil::Date;
 use sequence_rs::model::account::AccountType;
 use sequence_rs::{ListAccountTransfersParams, Sequence};
 
-use crate::allocator::{bill_target, drawdown_on_track, drawdown_slice, plan, PlannedTransfer};
+use crate::allocator::{PlannedTransfer, bill_target, drawdown_on_track, drawdown_slice, plan};
 use crate::budget::assemble;
 use crate::config::{Config, Phase};
 use crate::derive::Frequency;

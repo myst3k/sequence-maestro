@@ -6,21 +6,21 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::{
+    Json, Router,
     extract::State,
     routing::{get, post},
-    Json, Router,
 };
 use jiff::Timestamp;
+use sequence_rs::Sequence;
 use sequence_rs::model::account::{AccountId, AccountType};
 use sequence_rs::model::transfer::TransferDirection;
-use sequence_rs::Sequence;
 use serde::Serialize;
 use tokio::net::TcpListener;
 use tokio::sync::RwLock;
-use tokio::time::{sleep, Duration};
+use tokio::time::{Duration, sleep};
 
 use crate::config::Config;
-use crate::engine::{render, run_cycle, Report};
+use crate::engine::{Report, render, run_cycle};
 use crate::money::dollars as fmt_money;
 use crate::state::Onboarding;
 

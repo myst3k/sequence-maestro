@@ -88,7 +88,9 @@ async fn main() {
         // Debug form carries the API code/message — hint when the key lacks write perm
         let detail = format!("{e:?}");
         if detail.contains("ACCESS_DENIED") || detail.to_lowercase().contains("permission") {
-            eprintln!("hint: this API key can read but can't move money — use a key with transfer/write permission.");
+            eprintln!(
+                "hint: this API key can read but can't move money — use a key with transfer/write permission."
+            );
         }
         std::process::exit(1);
     }

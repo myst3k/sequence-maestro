@@ -1,7 +1,7 @@
 [package]
 name = "maestro"
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
 description = "Personal money-automation engine: a long-running daemon that funds bills from a declared budget model via the Sequence Platform"
 license = "MIT OR Apache-2.0"
 

@@ -13,11 +13,11 @@ use crate::fetch;
 use crate::money::dollars;
 use crate::schedule::PaySchedule;
 use crate::state::{Classification, IncomeSource, PoolRef, State};
-use jiff::civil::Date;
 use jiff::ToSpan;
+use jiff::civil::Date;
+use sequence_rs::Sequence;
 use sequence_rs::model::account::AccountType;
 use sequence_rs::model::transfer::{TransferDirection, TransferParticipantType};
-use sequence_rs::Sequence;
 
 fn median(mut xs: Vec<i64>) -> i64 {
     xs.sort_unstable();
@@ -148,7 +148,7 @@ pub async fn run(
 
     let mut sources: Vec<IncomeSource> = Vec::new();
     let mut best_regular: Option<(i64, PaySchedule)> = None; // (typical, schedule)
-                                                             // Where income flows: pod id -> (name, times seen). The top one is the pool.
+    // Where income flows: pod id -> (name, times seen). The top one is the pool.
     let mut pool_votes: std::collections::HashMap<String, (String, u32)> = Default::default();
 
     for s in &accounts {
@@ -207,10 +207,10 @@ pub async fn run(
             typical.map(dollars).unwrap_or_else(|| "—".into()),
         );
 
-        if let (Classification::Regular, Some(sc), Some(t)) = (classification, &schedule, typical) {
-            if best_regular.as_ref().is_none_or(|(bt, _)| t > *bt) {
-                best_regular = Some((t, sc.clone()));
-            }
+        if let (Classification::Regular, Some(sc), Some(t)) = (classification, &schedule, typical)
+            && best_regular.as_ref().is_none_or(|(bt, _)| t > *bt)
+        {
+            best_regular = Some((t, sc.clone()));
         }
 
         sources.push(IncomeSource {

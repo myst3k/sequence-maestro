@@ -4,9 +4,9 @@
 
 use crate::fetch;
 use crate::money::dollars;
+use sequence_rs::Sequence;
 use sequence_rs::model::account::AccountType;
 use sequence_rs::model::transfer::TransferDirection;
-use sequence_rs::Sequence;
 
 pub async fn run(
     client: &Sequence,

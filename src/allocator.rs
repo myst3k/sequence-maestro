@@ -5,13 +5,13 @@
 
 use std::collections::HashMap;
 
-use jiff::civil::Date;
 use jiff::ToSpan;
+use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
 use crate::derive::Frequency;
 use crate::model::{Bill, Budget};
-use crate::schedule::{next_due, PaySchedule};
+use crate::schedule::{PaySchedule, next_due};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlannedTransfer {
@@ -118,11 +118,7 @@ pub fn drawdown_slice(
     sched: &PaySchedule,
 ) -> i64 {
     let (total, _) = drawdown_window(anchor, period_months, today, sched);
-    if total == 0 {
-        amount
-    } else {
-        amount / total
-    }
+    if total == 0 { amount } else { amount / total }
 }
 
 /// Where a drawdown pod *would* be by `today` if funded evenly from the period's
