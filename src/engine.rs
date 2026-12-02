@@ -308,7 +308,7 @@ async fn contributed_since(
         client,
         pod_id,
         ListAccountTransfersParams {
-            from: Some(format!("{since}T00:00:00Z")),
+            from: Some(crate::dates::start_of(since)),
             ..Default::default()
         },
     )
@@ -317,7 +317,7 @@ async fn contributed_since(
         .iter()
         .filter(|t| crate::fetch::settled(t))
         .filter(|t| t.destination.as_ref().and_then(|d| d.id.as_deref()) == Some(pod_id))
-        .filter(|t| crate::dates::utc_date(&t.created_at).is_some_and(|d| d >= since))
+        .filter(|t| crate::dates::local_date(&t.created_at).is_some_and(|d| d >= since))
         .map(|t| t.amount_in_cents)
         .sum())
 }
@@ -380,7 +380,7 @@ async fn pending_debit_reservations(
     // unpredictably (run-to-run flip-flop). Serial keeps the result reliable.
     let mut reserved: HashMap<String, i64> = HashMap::new();
     for (b, d_last) in &at_risk {
-        let from = format!("{}T00:00:00Z", *d_last - DEBIT_LEAD_DAYS.days());
+        let from = crate::dates::start_of(*d_last - DEBIT_LEAD_DAYS.days());
         // A failed fetch means we don't know — don't reserve, lest a transient
         // API error read as a missing debit. Cap at the real balance: a pod can only
         // have committed what it actually holds (else need double-counts the bill).

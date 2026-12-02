@@ -177,7 +177,7 @@ pub async fn run(cfg: &Config) -> Result<(), Box<dyn std::error::Error + Send + 
         let mut deposits: Vec<(Date, i64)> = transfers
             .iter()
             .filter(|t| t.direction == TransferDirection::MoneyIn && fetch::settled(t))
-            .filter_map(|t| dates::utc_date(&t.created_at).map(|d| (d, t.amount_in_cents)))
+            .filter_map(|t| dates::local_date(&t.created_at).map(|d| (d, t.amount_in_cents)))
             .filter(|(d, _)| *d >= cutoff)
             .collect();
         deposits.sort_by_key(|(d, _)| *d);
