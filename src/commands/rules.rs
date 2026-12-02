@@ -4,12 +4,12 @@
 
 use std::collections::HashMap;
 
-use crate::config::Config;
 use crate::money::dollars as money;
 use sequence_rs::model::account::{AccountId, AccountNode};
 use sequence_rs::model::rule::{
     PercentageTarget, RuleAction, RuleActionKind, TransferCapPeriod, Trigger,
 };
+use sequence_rs::Sequence;
 
 fn cap_period(p: &TransferCapPeriod) -> &'static str {
     match p {
@@ -71,18 +71,17 @@ fn describe(a: &RuleAction, names: &HashMap<AccountId, String>) -> String {
 }
 
 pub async fn run(
-    cfg: &Config,
+    client: &Sequence,
     filter: Option<&str>,
     json: bool,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let client = cfg.client()?;
-    let accts = crate::fetch::accounts(&client).await?;
+    let accts = crate::fetch::accounts(client).await?;
     let names: HashMap<AccountId, String> = accts
         .iter()
         .map(|a| (a.id.clone(), a.name.clone()))
         .collect();
 
-    let details = crate::fetch::rules_detailed(&client).await?;
+    let details = crate::fetch::rules_detailed(client).await?;
     let needle = filter.map(|s| s.to_lowercase());
 
     for rule in &details {

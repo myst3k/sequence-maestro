@@ -13,6 +13,7 @@ use axum::{
 use jiff::Timestamp;
 use sequence_rs::model::account::{AccountId, AccountType};
 use sequence_rs::model::transfer::TransferDirection;
+use sequence_rs::Sequence;
 use serde::Serialize;
 use tokio::net::TcpListener;
 use tokio::sync::RwLock;
@@ -21,6 +22,7 @@ use tokio::time::{sleep, Duration};
 use crate::config::Config;
 use crate::engine::{render, run_cycle, Report};
 use crate::money::dollars as fmt_money;
+use crate::state::Onboarding;
 
 /// A serializable summary of one cycle, for `/status` and logs.
 #[derive(Serialize, Clone, Default)]
@@ -53,18 +55,23 @@ fn summarize(report: &Report) -> CycleSummary {
 
 struct AppState {
     cfg: Config,
+    client: Sequence,
     last: RwLock<Option<CycleSummary>>,
 }
 
 type Shared = Arc<AppState>;
 
-pub async fn run(cfg: &Config) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+pub async fn run(
+    cfg: &Config,
+    client: Sequence,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let state: Shared = Arc::new(AppState {
         cfg: cfg.clone(),
+        client,
         last: RwLock::new(None),
     });
 
-    log_startup(&state.cfg);
+    log_startup(&state.cfg, &Onboarding::load(&state.cfg.state_path)?);
 
     let app = Router::new()
         .route("/health", get(health))
@@ -92,8 +99,8 @@ pub async fn run(cfg: &Config) -> Result<(), Box<dyn std::error::Error + Send + 
 }
 
 /// Log what the daemon loaded and what it'll do — so a fresh boot explains itself.
-fn log_startup(cfg: &Config) {
-    let (sched, onboarded) = cfg.pay_schedule();
+fn log_startup(cfg: &Config, onboarding: &Onboarding) {
+    let (sched, onboarded) = onboarding.pay_schedule();
     tracing::info!("── maestro daemon ──");
     tracing::info!(phase = ?cfg.phase, "rollout phase (shadow=move nothing, groups=top-level only, full=everything)");
     if cfg.dry_run {
@@ -106,8 +113,8 @@ fn log_startup(cfg: &Config) {
     if !onboarded {
         tracing::warn!("no maestro.json — run `maestro discover` first; using defaults");
     }
-    tracing::info!(schedule = ?sched, strategy = ?cfg.funding_strategy(), "funding config");
-    if let Some(f) = cfg.state_file() {
+    tracing::info!(schedule = ?sched, strategy = ?onboarding.funding_strategy(), "funding config");
+    if let Some(f) = onboarding.state() {
         let pools: Vec<&str> = f.pools.iter().map(|p| p.name.as_str()).collect();
         let income: Vec<&str> = f.income_sources.iter().map(|s| s.name.as_str()).collect();
         tracing::info!(?pools, ?income, "pools funded from / income watched");
@@ -127,7 +134,7 @@ async fn status(State(s): State<Shared>) -> Json<serde_json::Value> {
 
 /// `POST /run` — trigger a cycle on demand (respects MAESTRO_DRY_RUN).
 async fn trigger(State(s): State<Shared>) -> Json<serde_json::Value> {
-    match run_cycle(&s.cfg).await {
+    match cycle(&s, &s.cfg).await {
         Ok(report) => {
             let sum = summarize(&report);
             *s.last.write().await = Some(sum.clone());
@@ -148,7 +155,7 @@ async fn monitor(state: Shared) {
     let mut first = true;
 
     loop {
-        match latest_deposits(&state.cfg).await {
+        match latest_deposits(&state.client).await {
             Ok(latest) => {
                 let mut new_deposit = false;
                 for (id, ts) in &latest {
@@ -175,8 +182,18 @@ async fn monitor(state: Shared) {
     }
 }
 
+/// One cycle against a fresh read of the state file, so a re-run `discover`
+/// takes effect without a restart and the cycle sees one consistent snapshot.
+async fn cycle(
+    state: &Shared,
+    cfg: &Config,
+) -> Result<Report, Box<dyn std::error::Error + Send + Sync>> {
+    let onboarding = Onboarding::load(&cfg.state_path)?;
+    run_cycle(cfg, &onboarding, &state.client).await
+}
+
 async fn run_and_store(state: &Shared, cfg: &Config) {
-    match run_cycle(cfg).await {
+    match cycle(state, cfg).await {
         Ok(report) => {
             print!("{}", render(&report));
             let sum = summarize(&report);
@@ -197,16 +214,15 @@ async fn run_and_store(state: &Shared, cfg: &Config) {
 
 /// Newest `MoneyIn` timestamp per income source.
 async fn latest_deposits(
-    cfg: &Config,
+    client: &Sequence,
 ) -> Result<HashMap<AccountId, Timestamp>, Box<dyn std::error::Error + Send + Sync>> {
-    let client = cfg.client()?;
-    let accounts = crate::fetch::accounts(&client).await?;
+    let accounts = crate::fetch::accounts(client).await?;
     let mut out = HashMap::new();
     for a in &accounts {
         if a.account_type != AccountType::IncomeSource {
             continue;
         }
-        let transfers = crate::fetch::recent_transfers(&client, &a.id, 5).await?;
+        let transfers = crate::fetch::recent_transfers(client, &a.id, 5).await?;
         // settled only — money that hasn't cleared isn't a deposit to fund from
         if let Some(newest) = transfers
             .iter()

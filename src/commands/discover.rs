@@ -17,6 +17,7 @@ use jiff::civil::Date;
 use jiff::ToSpan;
 use sequence_rs::model::account::AccountType;
 use sequence_rs::model::transfer::{TransferDirection, TransferParticipantType};
+use sequence_rs::Sequence;
 
 fn median(mut xs: Vec<i64>) -> i64 {
     xs.sort_unstable();
@@ -136,12 +137,14 @@ fn detect(dates: &[Date]) -> (Option<PaySchedule>, Classification) {
     (Some(sched), Classification::Regular)
 }
 
-pub async fn run(cfg: &Config) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let client = cfg.client()?;
+pub async fn run(
+    cfg: &Config,
+    client: &Sequence,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let today = dates::today();
     let cutoff = today - 730.days(); // ~2 years for cadence
 
-    let accounts = fetch::accounts(&client).await?;
+    let accounts = fetch::accounts(client).await?;
 
     let mut sources: Vec<IncomeSource> = Vec::new();
     let mut best_regular: Option<(i64, PaySchedule)> = None; // (typical, schedule)
@@ -153,7 +156,7 @@ pub async fn run(cfg: &Config) -> Result<(), Box<dyn std::error::Error + Send + 
             continue;
         }
         // every transfer, all pages — a single page truncates 2 years of cadence data
-        let transfers = fetch::transfers(&client, &s.id, Default::default()).await?;
+        let transfers = fetch::transfers(client, &s.id, Default::default()).await?;
 
         // Trace outbound destinations — that pool is what the engine funds bills from
         for t in &transfers {

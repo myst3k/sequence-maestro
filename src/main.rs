@@ -5,6 +5,8 @@ use clap::{Parser, Subcommand};
 
 use maestro::commands;
 use maestro::config::Config;
+use maestro::state::Onboarding;
+use sequence_rs::{Credentials, Sequence};
 
 #[derive(Parser)]
 #[command(
@@ -109,33 +111,43 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     let cli = Cli::parse();
     let mut cfg = Config::load()?;
+    // The only client: its rate-limit bucket and warning log cover the whole process.
+    let client = Sequence::new(Credentials::new(cfg.sequence_api_key.clone()))?;
+    // Read once per run. Discover skips it (it writes the file, and must still work
+    // when the file is broken); the daemon rereads it per cycle.
+    let onboarding = || Onboarding::load(&cfg.state_path);
     match cli.command {
-        Command::Discover => commands::discover::run(&cfg).await,
+        Command::Discover => commands::discover::run(&cfg, &client).await,
         Command::Run { execute } => {
+            let onboarding = onboarding()?;
             if execute {
                 cfg.dry_run = false;
             }
-            commands::cycle::run(&cfg).await
+            commands::cycle::run(&cfg, &onboarding, &client).await
         }
-        Command::Accounts => commands::finances::run(&cfg).await,
-        Command::Tx { filter } => commands::tx::run(&cfg, &filter).await,
+        Command::Accounts => commands::finances::run(&client).await,
+        Command::Tx { filter } => commands::tx::run(&client, &filter).await,
         Command::Rules { filter, json } => {
-            commands::rules::run(&cfg, filter.as_deref(), json).await
+            commands::rules::run(&client, filter.as_deref(), json).await
         }
         Command::Rebalance { to, execute } => {
-            commands::rebalance::run(&cfg, to.as_deref(), execute).await
+            commands::rebalance::run(&cfg, &onboarding()?, &client, to.as_deref(), execute).await
         }
         Command::Daemon { execute } => {
             if execute {
                 cfg.dry_run = false;
             }
-            commands::daemon::run(&cfg).await
+            commands::daemon::run(&cfg, client).await
         }
-        Command::Simulate { deposit, date } => commands::simulate::run(&cfg, deposit, date).await,
+        Command::Simulate { deposit, date } => {
+            commands::simulate::run(&cfg, &onboarding()?, &client, deposit, date).await
+        }
         Command::Spend {
             filter,
             days,
             vs_budget,
-        } => commands::spend::run(&cfg, filter.as_deref(), days, vs_budget).await,
+        } => {
+            commands::spend::run(&onboarding()?, &client, filter.as_deref(), days, vs_budget).await
+        }
     }
 }

@@ -1,14 +1,13 @@
 //! `maestro accounts` — read-only financial snapshot: all accounts with balances
 //! + APR, plus recent income history.
 
-use crate::config::Config;
 use crate::fetch;
 use crate::money::dollars;
 use sequence_rs::model::account::AccountType;
+use sequence_rs::Sequence;
 
-pub async fn run(cfg: &Config) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let client = cfg.client()?;
-    let accounts = fetch::accounts(&client).await?;
+pub async fn run(client: &Sequence) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let accounts = fetch::accounts(client).await?;
 
     let mut pods_total = 0i64;
     let mut income_ids = Vec::new();
@@ -16,7 +15,7 @@ pub async fn run(cfg: &Config) -> Result<(), Box<dyn std::error::Error + Send + 
     // Full details for every account — staggered + retried; a snapshot with silent
     // gaps reads as truth, so an unreadable account is a hard error instead.
     let ids: Vec<String> = accounts.iter().map(|s| s.id.to_string()).collect();
-    let details = fetch::account_details(&client, &ids).await?;
+    let details = fetch::account_details(client, &ids).await?;
 
     println!("===== ACCOUNTS =====");
     for (s, acct) in accounts.iter().zip(&details) {
@@ -47,11 +46,10 @@ pub async fn run(cfg: &Config) -> Result<(), Box<dyn std::error::Error + Send + 
     println!("\nTotal across pods: {}", dollars(pods_total));
 
     println!("\n===== RECENT INCOME (per income source) =====");
-    let cref = &client;
     let income_tx = futures::future::join_all(
         income_ids
             .iter()
-            .map(|(id, _)| fetch::recent_transfers(cref, id, 15)),
+            .map(|(id, _)| fetch::recent_transfers(client, id, 15)),
     )
     .await;
     for ((_, name), tx_res) in income_ids.iter().zip(income_tx) {

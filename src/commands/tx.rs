@@ -2,18 +2,17 @@
 //! `<filter>` (case-insensitive). Read-only; for checking what's actually flowing
 //! into your pods vs. what the engine thinks should.
 
-use crate::config::Config;
 use crate::fetch;
 use crate::money::dollars;
 use sequence_rs::model::account::AccountType;
 use sequence_rs::model::transfer::TransferDirection;
+use sequence_rs::Sequence;
 
 pub async fn run(
-    cfg: &Config,
+    client: &Sequence,
     filter: &str,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let client = cfg.client()?;
-    let accounts = fetch::accounts(&client).await?;
+    let accounts = fetch::accounts(client).await?;
     let needle = filter.to_lowercase();
     let pods: Vec<_> = accounts
         .iter()
@@ -22,11 +21,10 @@ pub async fn run(
 
     // hardened balances (no phantom $0), then recent transfers per pod concurrently
     let ids: Vec<String> = pods.iter().map(|a| a.id.to_string()).collect();
-    let balances = fetch::balances(&client, &ids).await?;
-    let cref = &client;
+    let balances = fetch::balances(client, &ids).await?;
     let fetched = futures::future::join_all(
         pods.iter()
-            .map(|a| fetch::recent_transfers(cref, &a.id, 20)),
+            .map(|a| fetch::recent_transfers(client, &a.id, 20)),
     )
     .await;
 

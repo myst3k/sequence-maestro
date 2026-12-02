@@ -4,19 +4,26 @@
 
 use colored::Colorize;
 
+use sequence_rs::Sequence;
+
 use crate::config::Config;
 use crate::engine::{render, run_cycle};
 use crate::money::dollars;
+use crate::state::Onboarding;
 
-pub async fn run(cfg: &Config) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let report = run_cycle(cfg).await?;
+pub async fn run(
+    cfg: &Config,
+    onboarding: &Onboarding,
+    client: &Sequence,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let report = run_cycle(cfg, onboarding, client).await?;
 
     let mode = if report.executed {
         "EXECUTED — money moved".red().bold()
     } else {
         "DRY RUN — moves nothing".green()
     };
-    let (sched, onboarded) = cfg.pay_schedule();
+    let (sched, onboarded) = onboarding.pay_schedule();
     let pool = report
         .names
         .get(&report.pool_pod_id)
@@ -26,7 +33,7 @@ pub async fn run(cfg: &Config) -> Result<(), Box<dyn std::error::Error + Send + 
     println!("{}  [{mode}]", format!("MAESTRO — {}", report.today).bold());
     println!(
         "pay schedule: {sched:?}   strategy: {:?}{}",
-        cfg.funding_strategy(),
+        onboarding.funding_strategy(),
         if onboarded {
             ""
         } else {

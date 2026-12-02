@@ -9,15 +9,16 @@ use jiff::{Timestamp, ToSpan};
 use sequence_rs::model::account::{AccountSummary, AccountType};
 use sequence_rs::model::transaction::{CardTransactionSubtype, Transaction};
 use sequence_rs::model::transfer::{Transfer, TransferDirection, TransferStatus};
+use sequence_rs::Sequence;
 
 use crate::cards::{
     ach_outflow_cents, declared_monthly_cents, is_spend, monthly_run_rate_cents,
     native_from_monthly_cents, net_spend_cents, round_up_to_dollar,
 };
-use crate::config::Config;
 use crate::derive::{self, Frequency};
 use crate::fetch;
 use crate::money::dollars;
+use crate::state::Onboarding;
 
 /// One outflow row, normalized across card + ACH for display.
 struct Entry {
@@ -45,13 +46,13 @@ impl PodSpend<'_> {
 }
 
 pub async fn run(
-    cfg: &Config,
+    onboarding: &Onboarding,
+    client: &Sequence,
     filter: Option<&str>,
     days: u32,
     vs_budget: bool,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let client = cfg.client()?;
-    let accounts = fetch::accounts(&client).await?;
+    let accounts = fetch::accounts(client).await?;
     let needle = filter.unwrap_or("").to_lowercase();
     let pods: Vec<&AccountSummary> = accounts
         .iter()
@@ -60,15 +61,14 @@ pub async fn run(
 
     // Both spend channels in the window, fanned out per pod (concurrent).
     let from = Timestamp::now() - (i64::from(days) * 24).hours();
-    let cref = &client;
     let fetched = futures::future::join_all(pods.iter().map(|a| {
         let pod_id = a.id.clone();
         async move {
             (
-                fetch::card_transactions_since(cref, &pod_id, from)
+                fetch::card_transactions_since(client, &pod_id, from)
                     .await
                     .unwrap_or_default(),
-                fetch::outgoing_transfers_since(cref, &pod_id, from)
+                fetch::outgoing_transfers_since(client, &pod_id, from)
                     .await
                     .unwrap_or_default(),
             )
@@ -90,7 +90,7 @@ pub async fn run(
     spends.sort_by_key(|s| std::cmp::Reverse(s.total())); // biggest spenders first
 
     if vs_budget {
-        report_vs_budget(cfg, &spends, days);
+        report_vs_budget(onboarding, &spends, days);
     } else {
         report_spend(&spends, days);
     }
@@ -178,9 +178,9 @@ fn report_spend(spends: &[PodSpend], days: u32) {
     }
 }
 
-fn report_vs_budget(cfg: &Config, spends: &[PodSpend], days: u32) {
+fn report_vs_budget(onboarding: &Onboarding, spends: &[PodSpend], days: u32) {
     // Paydays per month, from the discovered schedule (per-paycheck top-ups need it).
-    let (sched, _) = cfg.pay_schedule();
+    let (sched, _) = onboarding.pay_schedule();
     let today = crate::dates::today();
     let ppm = sched.paydays_in(today - 30.days(), today).len().max(1) as i64;
 

@@ -12,6 +12,7 @@ use crate::allocator::{bill_target, drawdown_on_track, drawdown_slice, plan, Pla
 use crate::budget::assemble;
 use crate::config::{Config, Phase};
 use crate::derive::Frequency;
+use crate::state::Onboarding;
 
 /// Which leg of the waterfall a transfer is, classified by its source. Drives
 /// what each rollout phase is allowed to execute.
@@ -342,8 +343,12 @@ impl SimInput {
 
 /// Read-only assessment: balances, targets, plan, lines — nothing moved. `run` and
 /// `rebalance` share it, so they see identical numbers.
-pub async fn assess(cfg: &Config) -> Result<Report, Box<dyn std::error::Error + Send + Sync>> {
-    assess_with(cfg, SimInput::default()).await
+pub async fn assess(
+    cfg: &Config,
+    onboarding: &Onboarding,
+    client: &Sequence,
+) -> Result<Report, Box<dyn std::error::Error + Send + Sync>> {
+    assess_with(cfg, onboarding, client, SimInput::default()).await
 }
 
 /// Pending-debit reservation: a due-day bill's scheduled debit doesn't land
@@ -401,15 +406,15 @@ async fn pending_debit_reservations(
 /// default `SimInput` it's identical to `assess`.
 pub async fn assess_with(
     cfg: &Config,
+    onboarding: &Onboarding,
+    client: &Sequence,
     sim: SimInput,
 ) -> Result<Report, Box<dyn std::error::Error + Send + Sync>> {
-    let client = cfg.client()?;
     let today = sim.today.unwrap_or_else(crate::dates::today);
-    let file = cfg.state_file();
-    let (sched, _) = cfg.pay_schedule();
-    let strategy = cfg.funding_strategy();
+    let (sched, _) = onboarding.pay_schedule();
+    let strategy = onboarding.funding_strategy();
 
-    let accounts = crate::fetch::accounts(&client).await?;
+    let accounts = crate::fetch::accounts(client).await?;
 
     let mut names = HashMap::new();
     for a in &accounts {
@@ -421,9 +426,9 @@ pub async fn assess_with(
         .filter(|a| a.account_type == AccountType::Pod)
         .map(|a| a.id.to_string())
         .collect();
-    let mut balances = crate::fetch::balances(&client, &pod_ids).await?;
+    let mut balances = crate::fetch::balances(client, &pod_ids).await?;
 
-    let assembled = assemble(&accounts, file.as_ref(), cfg.buffer_pct);
+    let assembled = assemble(&accounts, onboarding.state(), cfg.buffer_pct);
 
     // Config drift: the engine reads names, rules, and money every cycle — it
     // notices when they disagree instead of waiting for a human to cross-check.
@@ -431,7 +436,7 @@ pub async fn assess_with(
     // degrades to a warning; funding still runs on the declared model.
     let mut warnings = assembled.warnings.clone();
     if !sim.is_sim() {
-        match crate::fetch::rules_detailed(&client).await {
+        match crate::fetch::rules_detailed(client).await {
             Ok(rules) => {
                 let flows = crate::budget::flows_from_rules(&rules);
                 warnings.extend(crate::budget::drift_warnings(&accounts, &flows));
@@ -487,7 +492,7 @@ pub async fn assess_with(
     let contribs = futures::future::join_all(
         contrib_pods
             .iter()
-            .map(|pod_id| contributed_since(&client, pod_id, period_start)),
+            .map(|pod_id| contributed_since(client, pod_id, period_start)),
     )
     .await;
     let mut contributed: HashMap<String, i64> = HashMap::new();
@@ -507,7 +512,7 @@ pub async fn assess_with(
     let reserved = if sim.is_sim() {
         HashMap::new()
     } else {
-        pending_debit_reservations(&client, &assembled, &balances, today, &sched).await
+        pending_debit_reservations(client, &assembled, &balances, today, &sched).await
     };
 
     // funding map: real balances, contribution pods swapped to their ledger value,
@@ -604,9 +609,12 @@ pub async fn assess_with(
 /// Run one cycle: assess, then execute each transfer the phase permits. Every leg is
 /// logged — `[EXEC]` when moved, `[SHADOW]` when only computed — so the log is
 /// complete in all phases. A leg moves only when not dry-run AND the phase covers it.
-pub async fn run_cycle(cfg: &Config) -> Result<Report, Box<dyn std::error::Error + Send + Sync>> {
-    let mut report = assess(cfg).await?;
-    let client = cfg.client()?;
+pub async fn run_cycle(
+    cfg: &Config,
+    onboarding: &Onboarding,
+    client: &Sequence,
+) -> Result<Report, Box<dyn std::error::Error + Send + Sync>> {
+    let mut report = assess(cfg, onboarding, client).await?;
     let pool = report.pool_pod_id.clone();
     let name = |id: &str| {
         report
@@ -629,7 +637,7 @@ pub async fn run_cycle(cfg: &Config) -> Result<Report, Box<dyn std::error::Error
         let will_exec = !cfg.dry_run && phase_executes(cfg.phase, leg);
         let (from, to) = (name(&t.from_pod), name(&t.to_pod));
         if will_exec {
-            crate::fetch::create_transfer(&client, &t.from_pod, &t.to_pod, t.amount_cents).await?;
+            crate::fetch::create_transfer(client, &t.from_pod, &t.to_pod, t.amount_cents).await?;
             any_executed = true;
             tracing::info!(tag = "EXEC", leg = ?leg, amount_cents = t.amount_cents, %from, %to, "moved money");
         } else {

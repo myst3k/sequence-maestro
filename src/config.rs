@@ -2,11 +2,6 @@
 //! first via dotenvy). Add settings here as the engine grows.
 
 use envconfig::Envconfig;
-use sequence_rs::{Credentials, Sequence};
-
-use crate::allocator::FundingStrategy;
-use crate::schedule::PaySchedule;
-use crate::state::State;
 
 /// How much of the funding plan the engine is allowed to execute — the rollout
 /// dial for handing transfers over from Sequence's rules to maestro one leg at a
@@ -74,31 +69,5 @@ impl Config {
     pub fn load() -> Result<Self, envconfig::Error> {
         let _ = dotenvy::dotenv();
         Self::init_from_env()
-    }
-
-    /// A Sequence client built from the configured API key.
-    pub fn client(&self) -> Result<Sequence, sequence_rs::ClientError> {
-        Sequence::new(Credentials::new(self.sequence_api_key.clone()))
-    }
-
-    /// The discovered state file, if onboarding has been run.
-    pub fn state_file(&self) -> Option<State> {
-        State::load(&self.state_path).ok()
-    }
-
-    /// The funding rhythm to plan against. Falls back to the semi-monthly
-    /// default (with a caller-visible flag) when no state file exists yet.
-    pub fn pay_schedule(&self) -> (PaySchedule, bool) {
-        match self.state_file() {
-            Some(f) => (f.pay_schedule, true),
-            None => (PaySchedule::default(), false),
-        }
-    }
-
-    /// The rationing strategy from the state file, or the default.
-    pub fn funding_strategy(&self) -> FundingStrategy {
-        self.state_file()
-            .map(|f| f.funding_strategy)
-            .unwrap_or_default()
     }
 }

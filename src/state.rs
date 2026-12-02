@@ -58,15 +58,75 @@ pub enum Classification {
     Irregular,
 }
 
-impl State {
+/// The state file as read once at the start of a run (the daemon rereads it per
+/// cycle). Missing means not onboarded yet; unreadable or malformed is an error,
+/// never a silent fallback to the default schedule.
+#[derive(Debug, Clone, Default)]
+pub struct Onboarding(Option<State>);
+
+impl Onboarding {
     pub fn load(path: &str) -> io::Result<Self> {
-        let text = std::fs::read_to_string(path)?;
-        serde_json::from_str(&text).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self(None)),
+            Err(e) => return Err(io::Error::new(e.kind(), format!("{path}: {e}"))),
+        };
+        serde_json::from_str(&text)
+            .map(|s| Self(Some(s)))
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{path}: {e}")))
     }
 
+    pub fn state(&self) -> Option<&State> {
+        self.0.as_ref()
+    }
+
+    /// The funding rhythm to plan against, and whether it came from onboarding
+    /// (false: the semi-monthly default).
+    pub fn pay_schedule(&self) -> (PaySchedule, bool) {
+        match &self.0 {
+            Some(s) => (s.pay_schedule.clone(), true),
+            None => (PaySchedule::default(), false),
+        }
+    }
+
+    pub fn funding_strategy(&self) -> FundingStrategy {
+        self.0
+            .as_ref()
+            .map(|s| s.funding_strategy)
+            .unwrap_or_default()
+    }
+}
+
+impl State {
     pub fn save(&self, path: &str) -> io::Result<()> {
         let text = serde_json::to_string_pretty(self)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         std::fs::write(path, text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_path(name: &str) -> String {
+        let dir = std::env::temp_dir().join(format!("maestro-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join(name).to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn missing_state_file_means_not_onboarded() {
+        let o = Onboarding::load(&temp_path("absent.json")).unwrap();
+        assert!(o.state().is_none());
+        assert!(!o.pay_schedule().1);
+    }
+
+    #[test]
+    fn malformed_state_file_is_an_error() {
+        let path = temp_path("broken.json");
+        std::fs::write(&path, "{ not json").unwrap();
+        let err = Onboarding::load(&path).unwrap_err();
+        assert!(err.to_string().contains("broken.json"), "{err}");
     }
 }
