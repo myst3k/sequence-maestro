@@ -11,8 +11,8 @@ use sequence_rs::model::transaction::{CardTransactionSubtype, Transaction};
 use sequence_rs::model::transfer::{Transfer, TransferDirection, TransferStatus};
 
 use crate::cards::{
-    ach_outflow_cents, declared_monthly_cents, monthly_run_rate_cents, native_from_monthly_cents,
-    net_spend_cents, round_up_to_dollar,
+    ach_outflow_cents, declared_monthly_cents, is_spend, monthly_run_rate_cents,
+    native_from_monthly_cents, net_spend_cents, round_up_to_dollar,
 };
 use crate::config::Config;
 use crate::derive::{self, Frequency};
@@ -21,7 +21,7 @@ use crate::money::dollars;
 
 /// One outflow row, normalized across card + ACH for display.
 struct Entry {
-    date: String,
+    date: jiff::civil::Date,
     /// Positive = money out; negative = a card refund.
     cents: i64,
     label: String,
@@ -50,7 +50,7 @@ pub async fn run(
     days: u32,
     vs_budget: bool,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let client = cfg.client();
+    let client = cfg.client()?;
     let accounts = fetch::accounts(&client).await?;
     let needle = filter.unwrap_or("").to_lowercase();
     let pods: Vec<&AccountSummary> = accounts
@@ -59,17 +59,16 @@ pub async fn run(
         .collect();
 
     // Both spend channels in the window, fanned out per pod (concurrent).
-    let from = (Timestamp::now() - (i64::from(days) * 24).hours()).to_string();
+    let from = Timestamp::now() - (i64::from(days) * 24).hours();
     let cref = &client;
     let fetched = futures::future::join_all(pods.iter().map(|a| {
         let pod_id = a.id.clone();
-        let from = from.clone();
         async move {
             (
-                fetch::card_transactions_since(cref, &pod_id, &from)
+                fetch::card_transactions_since(cref, &pod_id, from)
                     .await
                     .unwrap_or_default(),
-                fetch::outgoing_transfers_since(cref, &pod_id, &from)
+                fetch::outgoing_transfers_since(cref, &pod_id, from)
                     .await
                     .unwrap_or_default(),
             )
@@ -103,11 +102,11 @@ fn build(pod: &AccountSummary, card: Vec<Transaction>, ach: Vec<Transfer>) -> Po
     let card_cents = net_spend_cents(&card);
     let ach_cents = ach_outflow_cents(&ach);
     let mut entries = Vec::new();
-    for t in &card {
+    for t in card.iter().filter(|t| is_spend(t)) {
         let refund = matches!(t.subtype, CardTransactionSubtype::Refund);
         let label = t.description.split(" | ").next().unwrap_or(&t.description);
         entries.push(Entry {
-            date: t.created_at.get(..10).unwrap_or("").to_string(),
+            date: crate::dates::local_date(t.created_at),
             cents: if refund {
                 -t.amount_in_cents
             } else {
@@ -125,14 +124,14 @@ fn build(pod: &AccountSummary, card: Vec<Transaction>, ach: Vec<Transfer>) -> Po
         let dest = t.destination.as_ref().map_or("—", |d| d.name.as_str());
         let label = dest.split(" | ").next().unwrap_or(dest);
         entries.push(Entry {
-            date: t.created_at.get(..10).unwrap_or("").to_string(),
+            date: crate::dates::local_date(t.created_at),
             cents: t.amount_in_cents,
             label: label.to_string(),
             channel: "ACH",
             status: t.status,
         });
     }
-    entries.sort_by(|a, b| b.date.cmp(&a.date));
+    entries.sort_by_key(|e| std::cmp::Reverse(e.date));
     PodSpend {
         pod,
         card_cents,
@@ -167,7 +166,11 @@ fn report_spend(spends: &[PodSpend], days: u32) {
                     .red()
                     .to_string()
             };
-            println!("  {}  {tag} {amt_c}  {}{st}", e.date.dimmed(), e.label);
+            println!(
+                "  {}  {tag} {amt_c}  {}{st}",
+                e.date.to_string().dimmed(),
+                e.label
+            );
         }
         if s.entries.len() > 15 {
             println!("  … {} more", s.entries.len() - 15);

@@ -10,7 +10,8 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use sequence_rs::model::account::AccountType;
+use jiff::Timestamp;
+use sequence_rs::model::account::{AccountId, AccountType};
 use sequence_rs::model::transfer::TransferDirection;
 use serde::Serialize;
 use tokio::net::TcpListener;
@@ -143,7 +144,7 @@ async fn trigger(State(s): State<Shared>) -> Json<serde_json::Value> {
 /// Poll income sources; when a new deposit appears, run a funding cycle.
 async fn monitor(state: Shared) {
     let interval = Duration::from_secs(state.cfg.interval_secs.max(60));
-    let mut seen: HashMap<String, String> = HashMap::new();
+    let mut seen: HashMap<AccountId, Timestamp> = HashMap::new();
     let mut first = true;
 
     loop {
@@ -155,7 +156,7 @@ async fn monitor(state: Shared) {
                         if !first {
                             new_deposit = true;
                         }
-                        seen.insert(id.clone(), ts.clone());
+                        seen.insert(id.clone(), *ts);
                     }
                 }
                 if first {
@@ -194,11 +195,11 @@ async fn run_and_store(state: &Shared, cfg: &Config) {
     }
 }
 
-/// Newest `MoneyIn` timestamp per income source (ISO strings sort lexically).
+/// Newest `MoneyIn` timestamp per income source.
 async fn latest_deposits(
     cfg: &Config,
-) -> Result<HashMap<String, String>, Box<dyn std::error::Error + Send + Sync>> {
-    let client = cfg.client();
+) -> Result<HashMap<AccountId, Timestamp>, Box<dyn std::error::Error + Send + Sync>> {
+    let client = cfg.client()?;
     let accounts = crate::fetch::accounts(&client).await?;
     let mut out = HashMap::new();
     for a in &accounts {
@@ -210,7 +211,7 @@ async fn latest_deposits(
         if let Some(newest) = transfers
             .iter()
             .filter(|t| t.direction == TransferDirection::MoneyIn && crate::fetch::settled(t))
-            .map(|t| t.created_at.clone())
+            .map(|t| t.created_at)
             .max()
         {
             out.insert(a.id.clone(), newest);

@@ -317,7 +317,7 @@ async fn contributed_since(
         .iter()
         .filter(|t| crate::fetch::settled(t))
         .filter(|t| t.destination.as_ref().and_then(|d| d.id.as_deref()) == Some(pod_id))
-        .filter(|t| crate::dates::local_date(&t.created_at).is_some_and(|d| d >= since))
+        .filter(|t| crate::dates::local_date(t.created_at) >= since)
         .map(|t| t.amount_in_cents)
         .sum())
 }
@@ -384,7 +384,7 @@ async fn pending_debit_reservations(
         // A failed fetch means we don't know — don't reserve, lest a transient
         // API error read as a missing debit. Cap at the real balance: a pod can only
         // have committed what it actually holds (else need double-counts the bill).
-        let Ok(seen) = crate::fetch::outflow_since_cents(client, &b.pod_id, &from).await else {
+        let Ok(seen) = crate::fetch::outflow_since_cents(client, &b.pod_id, from).await else {
             continue;
         };
         let current = balances.get(&b.pod_id).copied().unwrap_or(0);
@@ -403,7 +403,7 @@ pub async fn assess_with(
     cfg: &Config,
     sim: SimInput,
 ) -> Result<Report, Box<dyn std::error::Error + Send + Sync>> {
-    let client = cfg.client();
+    let client = cfg.client()?;
     let today = sim.today.unwrap_or_else(crate::dates::today);
     let file = cfg.state_file();
     let (sched, _) = cfg.pay_schedule();
@@ -413,13 +413,13 @@ pub async fn assess_with(
 
     let mut names = HashMap::new();
     for a in &accounts {
-        names.insert(a.id.clone(), a.name.clone());
+        names.insert(a.id.to_string(), a.name.clone());
     }
     // pod balances: the list endpoint omits them, so each pod needs its own GET.
     let pod_ids: Vec<String> = accounts
         .iter()
         .filter(|a| a.account_type == AccountType::Pod)
-        .map(|a| a.id.clone())
+        .map(|a| a.id.to_string())
         .collect();
     let mut balances = crate::fetch::balances(&client, &pod_ids).await?;
 
@@ -606,7 +606,7 @@ pub async fn assess_with(
 /// complete in all phases. A leg moves only when not dry-run AND the phase covers it.
 pub async fn run_cycle(cfg: &Config) -> Result<Report, Box<dyn std::error::Error + Send + Sync>> {
     let mut report = assess(cfg).await?;
-    let client = cfg.client();
+    let client = cfg.client()?;
     let pool = report.pool_pod_id.clone();
     let name = |id: &str| {
         report

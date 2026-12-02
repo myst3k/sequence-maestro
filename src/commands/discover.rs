@@ -137,7 +137,7 @@ fn detect(dates: &[Date]) -> (Option<PaySchedule>, Classification) {
 }
 
 pub async fn run(cfg: &Config) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let client = cfg.client();
+    let client = cfg.client()?;
     let today = dates::today();
     let cutoff = today - 730.days(); // ~2 years for cadence
 
@@ -166,7 +166,7 @@ pub async fn run(cfg: &Config) -> Result<(), Box<dyn std::error::Error + Send + 
                 }
                 if let Some(id) = &dest.id {
                     let e = pool_votes
-                        .entry(id.clone())
+                        .entry(id.to_string())
                         .or_insert((dest.name.clone(), 0));
                     e.1 += 1;
                 }
@@ -177,7 +177,7 @@ pub async fn run(cfg: &Config) -> Result<(), Box<dyn std::error::Error + Send + 
         let mut deposits: Vec<(Date, i64)> = transfers
             .iter()
             .filter(|t| t.direction == TransferDirection::MoneyIn && fetch::settled(t))
-            .filter_map(|t| dates::local_date(&t.created_at).map(|d| (d, t.amount_in_cents)))
+            .map(|t| (dates::local_date(t.created_at), t.amount_in_cents))
             .filter(|(d, _)| *d >= cutoff)
             .collect();
         deposits.sort_by_key(|(d, _)| *d);

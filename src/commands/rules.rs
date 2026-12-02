@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use crate::config::Config;
 use crate::money::dollars as money;
-use sequence_rs::model::account::AccountNode;
+use sequence_rs::model::account::{AccountId, AccountNode};
 use sequence_rs::model::rule::{
     PercentageTarget, RuleAction, RuleActionKind, TransferCapPeriod, Trigger,
 };
@@ -17,17 +17,18 @@ fn cap_period(p: &TransferCapPeriod) -> &'static str {
         TransferCapPeriod::PerWeek => "week",
         TransferCapPeriod::PerMonth => "month",
         TransferCapPeriod::PerYear => "year",
+        _ => "period",
     }
 }
 
-fn node<'a>(n: &'a AccountNode, names: &'a HashMap<String, String>) -> &'a str {
+fn node<'a>(n: &'a AccountNode, names: &'a HashMap<AccountId, String>) -> &'a str {
     n.name
         .as_deref()
         .or_else(|| names.get(&n.id).map(String::as_str))
-        .unwrap_or(&n.id)
+        .unwrap_or(n.id.as_str())
 }
 
-fn describe(a: &RuleAction, names: &HashMap<String, String>) -> String {
+fn describe(a: &RuleAction, names: &HashMap<AccountId, String>) -> String {
     let what = match &a.kind {
         RuleActionKind::Fixed { amount_in_cents } => money(*amount_in_cents),
         RuleActionKind::Percentage {
@@ -37,6 +38,7 @@ fn describe(a: &RuleAction, names: &HashMap<String, String>) -> String {
             let of = match percentage_target {
                 PercentageTarget::IncomingAmount => "of incoming",
                 PercentageTarget::SourceAccount => "of balance",
+                _ => "of an unknown base",
             };
             // the API reports percentageValue on the 0–100 scale
             format!("{percentage_value}% {of}")
@@ -73,9 +75,9 @@ pub async fn run(
     filter: Option<&str>,
     json: bool,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let client = cfg.client();
+    let client = cfg.client()?;
     let accts = crate::fetch::accounts(&client).await?;
-    let names: HashMap<String, String> = accts
+    let names: HashMap<AccountId, String> = accts
         .iter()
         .map(|a| (a.id.clone(), a.name.clone()))
         .collect();
@@ -121,10 +123,11 @@ pub async fn run(
                 names
                     .get(account_id)
                     .map(String::as_str)
-                    .unwrap_or(account_id)
+                    .unwrap_or(account_id.as_str())
             ),
             Trigger::Scheduled { schedule_type, .. } => format!("scheduled {schedule_type:?}"),
             Trigger::Manual { .. } => "manual".to_string(),
+            other => format!("{other:?}"),
         };
         println!(
             "\n● {}  [{:?}]  ({trig})",

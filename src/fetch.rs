@@ -6,13 +6,14 @@
 use std::collections::HashMap;
 
 use futures::TryStreamExt;
-use sequence_rs::model::account::{Account, AccountSummary};
+use jiff::Timestamp;
+use sequence_rs::model::account::{Account, AccountId, AccountSummary, Balance};
+use sequence_rs::model::common::HoldReason;
 use sequence_rs::model::rule::Rule;
 use sequence_rs::model::transaction::Transaction;
 use sequence_rs::model::transfer::{
     CreateTransferRequest, Transfer, TransferDirection, TransferStatus,
 };
-use sequence_rs::prelude::*;
 use sequence_rs::{
     ListAccountTransfersParams, ListAccountsParams, ListCardTransactionsParams, ListRulesParams,
     Sequence,
@@ -48,7 +49,7 @@ pub async fn account_details(client: &Sequence, ids: &[String]) -> Result<Vec<Ac
             i as u64 * DETAIL_STAGGER_MS,
         ))
         .await;
-        client.account(id).await
+        client.account(&AccountId::from(id)).await
     }))
     .await;
     let mut out = Vec::with_capacity(ids.len());
@@ -57,7 +58,7 @@ pub async fn account_details(client: &Sequence, ids: &[String]) -> Result<Vec<Ac
             Ok(a) => out.push(a),
             Err(_) => out.push(
                 client
-                    .account(id)
+                    .account(&AccountId::from(id))
                     .await
                     .map_err(|e| format!("could not read account {id}: {e}"))?,
             ),
@@ -66,19 +67,28 @@ pub async fn account_details(client: &Sequence, ids: &[String]) -> Result<Vec<Ac
     Ok(out)
 }
 
-/// Per-account balances in cents. A missing balance field is $0 (an empty pod);
-/// an unreadable account is a hard error, never a silent $0.
+/// Per-account AVAILABLE balances in cents (held funds aren't spendable). No
+/// balance object is $0 (an empty pod); a balance the API couldn't read, or an
+/// unreadable account, is a hard error, never a silent $0.
 pub async fn balances(client: &Sequence, ids: &[String]) -> Result<HashMap<String, i64>, Error> {
     let details = account_details(client, ids).await?;
-    Ok(ids
-        .iter()
-        .cloned()
-        .zip(
-            details
-                .into_iter()
-                .map(|a| a.balance.and_then(|b| b.balance_in_cents).unwrap_or(0)),
-        )
-        .collect())
+    let mut out = HashMap::with_capacity(ids.len());
+    for (id, a) in ids.iter().zip(details) {
+        out.insert(id.clone(), available_cents(id, a.balance.as_ref())?);
+    }
+    Ok(out)
+}
+
+fn available_cents(id: &str, b: Option<&Balance>) -> Result<i64, Error> {
+    let Some(b) = b else { return Ok(0) };
+    if let Some(code) = &b.error {
+        return Err(format!("balance unavailable for {id}: {code}").into());
+    }
+    match (b.available_balance_in_cents, b.balance_in_cents) {
+        (Some(avail), _) => Ok(avail),
+        (None, None) => Ok(0),
+        (None, Some(_)) => Err(format!("available balance missing for {id}").into()),
+    }
 }
 
 /// Every transfer for `account_id` matching `params`, across all pages.
@@ -87,7 +97,7 @@ pub async fn transfers(
     account_id: &str,
     params: ListAccountTransfersParams,
 ) -> Result<Vec<Transfer>, Error> {
-    let id = account_id.to_string();
+    let id = AccountId::from(account_id);
     Ok(client
         .account_transfers_stream(&id, &params)
         .try_collect()
@@ -102,7 +112,7 @@ pub async fn recent_transfers(
 ) -> Result<Vec<Transfer>, Error> {
     let page = client
         .account_transfers(
-            &account_id.to_string(),
+            &AccountId::from(account_id),
             &ListAccountTransfersParams {
                 page_size: Some(limit),
                 ..Default::default()
@@ -112,15 +122,15 @@ pub async fn recent_transfers(
     Ok(page.items)
 }
 
-/// Every card transaction for `pod_id` at/after `from` (RFC3339), across pages.
+/// Every card transaction for `pod_id` at/after `from`, across pages.
 pub async fn card_transactions_since(
     client: &Sequence,
     pod_id: &str,
-    from: &str,
+    from: Timestamp,
 ) -> Result<Vec<Transaction>, Error> {
-    let id = pod_id.to_string();
+    let id = AccountId::from(pod_id);
     let params = ListCardTransactionsParams {
-        from: Some(from.to_string()),
+        from: Some(from),
         ..Default::default()
     };
     Ok(client
@@ -134,14 +144,14 @@ pub async fn card_transactions_since(
 pub async fn outgoing_transfers_since(
     client: &Sequence,
     pod_id: &str,
-    from: &str,
+    from: Timestamp,
 ) -> Result<Vec<Transfer>, Error> {
     transfers(
         client,
         pod_id,
         ListAccountTransfersParams {
             direction: Some(TransferDirection::MoneyOut),
-            from: Some(from.to_string()),
+            from: Some(from),
             ..Default::default()
         },
     )
@@ -172,20 +182,41 @@ pub async fn rules_detailed(client: &Sequence) -> Result<Vec<Rule>, Error> {
 
 /// The ONLY money-moving call in maestro: one transfer, `from` → `to`. The
 /// idempotency key is left `None` so the client generates a uuidv7 — a retried
-/// request can't double-move money.
+/// request can't double-move money. Anything but an in-flight or settled status
+/// is an error, so callers stop before legs that depend on this money.
 pub async fn create_transfer(
     client: &Sequence,
     from: &str,
     to: &str,
     amount_cents: i64,
 ) -> Result<Transfer, Error> {
-    let req = CreateTransferRequest {
-        source_account_id: from.to_string(),
-        destination_account_id: to.to_string(),
-        amount_in_cents: amount_cents,
-        description: None,
-    };
-    Ok(client.create_transfer(&req, None).await?)
+    let req = CreateTransferRequest::new(from, to, amount_cents);
+    let t = client.create_transfer(&req, None).await?;
+    submission_ok(&t)?;
+    Ok(t)
+}
+
+/// Accepted = moving or settled. A hold moved nothing yet.
+fn submission_ok(t: &Transfer) -> Result<(), Error> {
+    match t.status {
+        TransferStatus::Processing | TransferStatus::Pending | TransferStatus::Complete => Ok(()),
+        s if s.is_on_hold() => Err(match t.hold_reason {
+            Some(HoldReason::AwaitingFunds) => {
+                format!("transfer {}: on hold awaiting funds, nothing moved", t.id)
+            }
+            _ => format!("transfer {}: awaiting approval, nothing moved", t.id),
+        }
+        .into()),
+        status => Err(format!(
+            "transfer {}: {status:?}{}",
+            t.id,
+            t.error_code
+                .as_deref()
+                .map(|c| format!(" ({c})"))
+                .unwrap_or_default()
+        )
+        .into()),
+    }
 }
 
 /// Total money OUT of `pod_id` at/after `from`: net card spend + settled ACH.
@@ -193,10 +224,102 @@ pub async fn create_transfer(
 pub async fn outflow_since_cents(
     client: &Sequence,
     pod_id: &str,
-    from: &str,
+    from: Timestamp,
 ) -> Result<i64, Error> {
     Ok(
         net_spend_cents(&card_transactions_since(client, pod_id, from).await?)
             + ach_outflow_cents(&outgoing_transfers_since(client, pod_id, from).await?),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sent(status: TransferStatus) -> Transfer {
+        Transfer {
+            id: "t-1".into(),
+            amount_in_cents: 4_200,
+            direction: TransferDirection::Internal,
+            status,
+            ..Default::default()
+        }
+    }
+
+    fn bal(avail: Option<i64>, total: Option<i64>, error: Option<&str>) -> Balance {
+        Balance {
+            balance_in_cents: total,
+            available_balance_in_cents: avail,
+            error: error.map(String::from),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn in_flight_and_settled_transfers_are_accepted() {
+        for s in [
+            TransferStatus::Processing,
+            TransferStatus::Pending,
+            TransferStatus::Complete,
+        ] {
+            assert!(submission_ok(&sent(s)).is_ok(), "{s:?}");
+        }
+    }
+
+    #[test]
+    fn unaccepted_transfers_stop_the_run() {
+        for s in [
+            TransferStatus::OnHold,
+            TransferStatus::ApprovalPending,
+            TransferStatus::ApprovalDenied,
+            TransferStatus::Error,
+            TransferStatus::Incomplete,
+            TransferStatus::Cancelled,
+            TransferStatus::Unknown,
+        ] {
+            assert!(submission_ok(&sent(s)).is_err(), "{s:?}");
+        }
+    }
+
+    #[test]
+    fn a_hold_names_its_reason() {
+        let mut t = sent(TransferStatus::OnHold);
+        t.hold_reason = Some(HoldReason::Approval);
+        let msg = submission_ok(&t).unwrap_err().to_string();
+        assert!(msg.contains("awaiting approval"), "{msg}");
+        t.hold_reason = Some(HoldReason::AwaitingFunds);
+        let msg = submission_ok(&t).unwrap_err().to_string();
+        assert!(msg.contains("awaiting funds"), "{msg}");
+    }
+
+    #[test]
+    fn failed_transfer_error_names_the_code() {
+        let mut t = sent(TransferStatus::Error);
+        t.error_code = Some("INSUFFICIENT_FUNDS".into());
+        let msg = submission_ok(&t).unwrap_err().to_string();
+        assert!(msg.contains("INSUFFICIENT_FUNDS"), "{msg}");
+    }
+
+    #[test]
+    fn balance_uses_available_not_total() {
+        let b = bal(Some(7_000), Some(10_000), None);
+        assert_eq!(available_cents("pod", Some(&b)).unwrap(), 7_000);
+    }
+
+    #[test]
+    fn balance_error_is_a_hard_error() {
+        let b = bal(None, None, Some("BALANCE_UNAVAILABLE"));
+        assert!(available_cents("pod", Some(&b)).is_err());
+    }
+
+    #[test]
+    fn total_without_available_is_a_hard_error() {
+        let b = bal(None, Some(10_000), None);
+        assert!(available_cents("pod", Some(&b)).is_err());
+    }
+
+    #[test]
+    fn no_balance_object_is_zero() {
+        assert_eq!(available_cents("pod", None).unwrap(), 0);
+    }
 }

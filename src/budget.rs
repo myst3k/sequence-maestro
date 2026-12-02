@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use sequence_rs::model::account::{AccountSummary, AccountType};
+use sequence_rs::model::account::{AccountId, AccountSummary, AccountType};
 use sequence_rs::model::rule::{Rule, RuleActionKind, RuleStatus};
 
 use crate::derive::{derive_bill, is_group_marker, parse, parse_scheme, DueDay, Frequency, Parsed};
@@ -58,7 +58,7 @@ pub fn assemble(accounts: &[AccountSummary], file: Option<&State>, buffer_pct: f
             continue;
         }
         if let Parsed::Category { name } = parse(&a.name) {
-            group_pods.entry(name).or_insert_with(|| a.id.clone());
+            group_pods.entry(name).or_insert_with(|| a.id.to_string());
         }
     }
 
@@ -84,7 +84,7 @@ pub fn assemble(accounts: &[AccountSummary], file: Option<&State>, buffer_pct: f
             let amount_cents = buffered(b.amount_cents, &b.frequency, buffer_pct);
             by_group.entry(b.group).or_default().push(Bill {
                 name: b.name,
-                pod_id: a.id.clone(),
+                pod_id: a.id.to_string(),
                 amount_cents,
                 due_day,
                 frequency: b.frequency,
@@ -101,7 +101,7 @@ pub fn assemble(accounts: &[AccountSummary], file: Option<&State>, buffer_pct: f
                 migrate.push(a.name.clone());
                 by_group.entry(None).or_default().push(Bill {
                     name,
-                    pod_id: a.id.clone(),
+                    pod_id: a.id.to_string(),
                     amount_cents: buffered(amount_cents, &Frequency::Month, buffer_pct),
                     due_day: Some(due_day),
                     frequency: Frequency::Month,
@@ -160,8 +160,8 @@ pub fn assemble(accounts: &[AccountSummary], file: Option<&State>, buffer_pct: f
 /// One money-moving edge extracted from an ENABLED Sequence rule: source pod →
 /// destination pod, what it tops up to (or moves), and its per-transfer cap.
 pub struct Flow {
-    pub src: String,
-    pub dst: String,
+    pub src: AccountId,
+    pub dst: AccountId,
     /// The top-up target or fixed amount, when the action declares one.
     pub target_cents: Option<i64>,
     /// Per-transfer cap, when set.
@@ -293,14 +293,8 @@ mod tests {
             id: id.into(),
             name: name.into(),
             account_type: AccountType::Pod,
-            description: None,
-            external_account_type: None,
-            beneficiary_name: None,
-            institution_name: None,
             can_be_source: true,
-            created_at: String::new(),
-            updated_at: String::new(),
-            deleted_at: None,
+            ..Default::default()
         }
     }
 

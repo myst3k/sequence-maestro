@@ -77,7 +77,7 @@ impl Config {
     }
 
     /// A Sequence client built from the configured API key.
-    pub fn client(&self) -> Sequence {
+    pub fn client(&self) -> Result<Sequence, sequence_rs::ClientError> {
         Sequence::new(Credentials::new(self.sequence_api_key.clone()))
     }
 

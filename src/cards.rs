@@ -4,22 +4,28 @@
 //! Pure (no I/O) so the money math is unit-tested here; fetching lives in
 //! `commands::spend`.
 
-use sequence_rs::model::transaction::Transaction;
+use sequence_rs::model::transaction::{CardTransactionSubtype, Transaction};
 use sequence_rs::model::transfer::{Transfer, TransferDirection, TransferStatus};
 
 use crate::derive::Frequency;
 
 /// Net CARD spend in cents from *completed* transactions: purchases (`MONEY_OUT`)
 /// minus refunds (`MONEY_IN`). Pending/declined/failed don't count — money that
-/// didn't actually move. Negative in a refund-heavy window.
+/// didn't actually move. Payouts are income, not refunds. Negative in a
+/// refund-heavy window.
 pub fn net_spend_cents(txns: &[Transaction]) -> i64 {
     txns.iter()
-        .filter(|t| t.status == TransferStatus::Complete)
+        .filter(|t| t.status == TransferStatus::Complete && is_spend(t))
         .map(|t| match t.direction {
             TransferDirection::MoneyOut => t.amount_in_cents,
             _ => -t.amount_in_cents,
         })
         .sum()
+}
+
+/// Purchases and refunds; a push-to-card payout is income.
+pub fn is_spend(t: &Transaction) -> bool {
+    t.subtype != CardTransactionSubtype::Payout
 }
 
 /// Total external ACH/transfer outflow in cents from *completed* transfers leaving
@@ -132,8 +138,8 @@ mod tests {
             status: TransferStatus::Complete,
             amount_in_cents: amount,
             description: "merchant".into(),
-            created_at: "2026-06-01T00:00:00Z".into(),
-            completed_at: "2026-06-01T00:00:00Z".into(),
+            created_at: "2026-06-01T00:00:00Z".parse().unwrap(),
+            completed_at: "2026-06-01T00:00:00Z".parse().unwrap(),
         }
     }
 
@@ -143,14 +149,8 @@ mod tests {
             amount_in_cents: amount,
             direction: dir,
             origin: TransferOrigin::User,
-            source: None,
-            destination: None,
             status: TransferStatus::Complete,
-            rule_id: None,
-            rule_execution_id: None,
-            error_code: None,
-            created_at: "2026-06-01T00:00:00Z".into(),
-            completed_at: None,
+            ..Default::default()
         }
     }
 
@@ -174,6 +174,23 @@ mod tests {
             ),
         ];
         assert_eq!(net_spend_cents(&txns), 5500); // 6500 purchases − 1000 refund
+    }
+
+    #[test]
+    fn net_spend_ignores_payouts() {
+        let txns = vec![
+            txn(
+                5000,
+                TransferDirection::MoneyOut,
+                CardTransactionSubtype::Purchase,
+            ),
+            txn(
+                2000,
+                TransferDirection::MoneyIn,
+                CardTransactionSubtype::Payout,
+            ),
+        ];
+        assert_eq!(net_spend_cents(&txns), 5000);
     }
 
     #[test]

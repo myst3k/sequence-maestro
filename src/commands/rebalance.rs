@@ -66,7 +66,7 @@ pub async fn run(
     }
 
     if execute {
-        let client = cfg.client();
+        let client = cfg.client()?;
         for (n, pod, amt) in skims {
             crate::fetch::create_transfer(&client, pod, &hub_id, *amt).await?;
             tracing::info!(amount_cents = *amt, from = %n, to = %to, "rebalance: skimmed");

@@ -12,7 +12,7 @@ pub async fn run(
     cfg: &Config,
     filter: &str,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let client = cfg.client();
+    let client = cfg.client()?;
     let accounts = fetch::accounts(&client).await?;
     let needle = filter.to_lowercase();
     let pods: Vec<_> = accounts
@@ -21,7 +21,7 @@ pub async fn run(
         .collect();
 
     // hardened balances (no phantom $0), then recent transfers per pod concurrently
-    let ids: Vec<String> = pods.iter().map(|a| a.id.clone()).collect();
+    let ids: Vec<String> = pods.iter().map(|a| a.id.to_string()).collect();
     let balances = fetch::balances(&client, &ids).await?;
     let cref = &client;
     let fetched = futures::future::join_all(
@@ -31,7 +31,7 @@ pub async fn run(
     .await;
 
     for (a, tx) in pods.iter().zip(fetched) {
-        let bal = balances.get(&a.id).copied().unwrap_or(0);
+        let bal = balances.get(a.id.as_str()).copied().unwrap_or(0);
         println!("\n=== {}  (balance {}) ===", a.name, dollars(bal));
         let tx = match tx {
             Ok(t) => t,
@@ -50,11 +50,12 @@ pub async fn run(
                 (TransferDirection::MoneyOut, _) => ("OUT →", t.destination.as_ref()),
                 (TransferDirection::Internal, true) => ("out →", t.destination.as_ref()),
                 (TransferDirection::Internal, false) => ("in  ←", t.source.as_ref()),
+                _ => ("?    ", t.source.as_ref()),
             };
             let other = other.map(|p| p.name.as_str()).unwrap_or("—");
             println!(
                 "  {}  {arrow} {:>9}  {}",
-                t.created_at.get(..10).unwrap_or(""),
+                crate::dates::local_date(t.created_at),
                 dollars(t.amount_in_cents),
                 other,
             );
