@@ -7,6 +7,7 @@ pub mod budget;
 pub mod cards;
 pub mod commands;
 pub mod config;
+pub mod dates;
 pub mod derive;
 pub mod engine;
 pub mod fetch;

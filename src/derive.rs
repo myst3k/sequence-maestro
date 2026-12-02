@@ -2,7 +2,7 @@
 //! Convention: `Name (amount) - DueDay` (e.g. "Phone Bill ($80) - 16th"); categories
 //! as `Name (monthly/half)`. Never turns a malformed bill into nothing — callers surface non-Bill results.
 
-use chrono::NaiveDate;
+use jiff::civil::Date;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Parsed {
@@ -117,7 +117,7 @@ pub enum Frequency {
     /// up to `target`, then roll the target forward by `period_months` and repeat.
     /// For irregular-but-known bills (e.g. an $800 vet bill every 6 months).
     Drawdown {
-        target: NaiveDate,
+        target: Date,
         period_months: u32,
     },
     /// Hold a flat level on hand: the pod targets `amount` at all times, and when
@@ -129,7 +129,7 @@ pub enum Frequency {
 
 /// Parse a calendar period like `6mo`, `3m`, `1y`, `1y6mo` into total months.
 /// Only `y` and `mo`/`m` are accepted — days/weeks are rejected so the period
-/// stays calendar-clean (chrono's `Months` does the actual stepping).
+/// stays calendar-clean (jiff's month arithmetic does the actual stepping).
 pub fn parse_period_months(s: &str) -> Option<u32> {
     let s = s.trim().to_ascii_lowercase();
     if s.is_empty() {
@@ -217,7 +217,7 @@ pub fn parse_scheme(pod_name: &str) -> Option<BillName> {
         } else {
             None
         };
-        let target = NaiveDate::parse_from_str(parts.get(i + 1)?, "%Y-%m-%d").ok()?;
+        let target = parts.get(i + 1)?.parse::<Date>().ok()?;
         let period_months = parse_period_months(parts.get(i + 2)?)?;
         return Some(BillName {
             group,
@@ -499,7 +499,7 @@ mod tests {
         assert_eq!(
             b.frequency,
             Frequency::Drawdown {
-                target: NaiveDate::from_ymd_opt(2026, 8, 26).unwrap(),
+                target: jiff::civil::date(2026, 8, 26),
                 period_months: 6,
             }
         );

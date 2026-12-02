@@ -3,7 +3,8 @@
 
 use std::collections::HashMap;
 
-use chrono::{Duration, NaiveDate, Utc};
+use jiff::civil::Date;
+use jiff::ToSpan;
 use sequence_rs::model::account::AccountType;
 use sequence_rs::{ListAccountTransfersParams, Sequence};
 
@@ -68,7 +69,7 @@ impl BillLine {
 }
 
 pub struct Report {
-    pub today: NaiveDate,
+    pub today: Date,
     pub pool_pod_id: String,
     pub pool_balance: i64,
     pub transfers: Vec<PlannedTransfer>,
@@ -301,7 +302,7 @@ pub fn render(report: &Report) -> String {
 async fn contributed_since(
     client: &Sequence,
     pod_id: &str,
-    since: NaiveDate,
+    since: Date,
 ) -> Result<i64, Box<dyn std::error::Error + Send + Sync>> {
     let transfers = crate::fetch::transfers(
         client,
@@ -316,7 +317,7 @@ async fn contributed_since(
         .iter()
         .filter(|t| crate::fetch::settled(t))
         .filter(|t| t.destination.as_ref().and_then(|d| d.id.as_deref()) == Some(pod_id))
-        .filter(|t| crate::fetch::parse_date(&t.created_at).is_some_and(|d| d >= since))
+        .filter(|t| crate::dates::utc_date(&t.created_at).is_some_and(|d| d >= since))
         .map(|t| t.amount_in_cents)
         .sum())
 }
@@ -325,7 +326,7 @@ async fn contributed_since(
 /// to the pool — see what a paycheck would do on a date, moving nothing.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SimInput {
-    pub today: Option<NaiveDate>,
+    pub today: Option<Date>,
     pub deposit_cents: i64,
 }
 
@@ -355,10 +356,10 @@ async fn pending_debit_reservations(
     client: &Sequence,
     assembled: &crate::budget::Assembled,
     balances: &HashMap<String, i64>,
-    today: NaiveDate,
+    today: Date,
     sched: &crate::schedule::PaySchedule,
 ) -> HashMap<String, i64> {
-    const DANGER_DAYS: i64 = 7;
+    const DANGER_DAYS: i32 = 7;
     // Look back this far from the due date for the debit, to catch autopays that
     // pull before the due date. Kept well under a cycle so the prior month's debit
     // isn't counted as this one's.
@@ -371,7 +372,7 @@ async fn pending_debit_reservations(
         .filter_map(|b| {
             let due = b.due_day?;
             let d_last = crate::schedule::most_recent_due(due, today);
-            ((today - d_last).num_days() <= DANGER_DAYS).then_some((b, d_last))
+            ((today - d_last).get_days() <= DANGER_DAYS).then_some((b, d_last))
         })
         .collect();
     // Fetch outflows one pod at a time: the at-risk set is small, and a concurrent
@@ -379,7 +380,7 @@ async fn pending_debit_reservations(
     // unpredictably (run-to-run flip-flop). Serial keeps the result reliable.
     let mut reserved: HashMap<String, i64> = HashMap::new();
     for (b, d_last) in &at_risk {
-        let from = format!("{}T00:00:00Z", *d_last - Duration::days(DEBIT_LEAD_DAYS));
+        let from = format!("{}T00:00:00Z", *d_last - DEBIT_LEAD_DAYS.days());
         // A failed fetch means we don't know — don't reserve, lest a transient
         // API error read as a missing debit. Cap at the real balance: a pod can only
         // have committed what it actually holds (else need double-counts the bill).
@@ -403,7 +404,7 @@ pub async fn assess_with(
     sim: SimInput,
 ) -> Result<Report, Box<dyn std::error::Error + Send + Sync>> {
     let client = cfg.client();
-    let today = sim.today.unwrap_or_else(|| Utc::now().date_naive());
+    let today = sim.today.unwrap_or_else(crate::dates::today);
     let file = cfg.state_file();
     let (sched, _) = cfg.pay_schedule();
     let strategy = cfg.funding_strategy();
@@ -466,7 +467,7 @@ pub async fn assess_with(
 
     // top-ups/drawdowns fund off the LEDGER (deposits since last payday), not running balance
     let period_start = sched
-        .paydays_in(today - Duration::days(40), today)
+        .paydays_in(today - 40.days(), today)
         .last()
         .copied()
         .unwrap_or(today);
@@ -659,7 +660,7 @@ mod tests {
 
     fn report_with(lines: Vec<BillLine>) -> Report {
         Report {
-            today: NaiveDate::from_ymd_opt(2026, 5, 30).unwrap(),
+            today: jiff::civil::date(2026, 5, 30),
             pool_pod_id: "pool".into(),
             pool_balance: 0,
             transfers: vec![],

@@ -111,7 +111,6 @@ pub fn reserved_cents(bill_amount: i64, seen_outflow: i64, balance: i64, target:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::NaiveDate;
     use sequence_rs::model::transaction::{CardTransactionSubtype, CardType};
     use sequence_rs::model::transfer::{
         TransferAccountRef, TransferOrigin, TransferParticipantType, TransferStatus,
@@ -230,7 +229,7 @@ mod tests {
             50_000
         );
         let dd = Frequency::Drawdown {
-            target: NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(),
+            target: jiff::civil::date(2026, 12, 1),
             period_months: 6,
         };
         assert_eq!(declared_monthly_cents(60_000, &dd, ppm), 10_000);

@@ -5,7 +5,6 @@
 
 use std::collections::HashMap;
 
-use chrono::NaiveDate;
 use futures::TryStreamExt;
 use sequence_rs::model::account::{Account, AccountSummary};
 use sequence_rs::model::rule::Rule;
@@ -27,11 +26,6 @@ type Error = Box<dyn std::error::Error + Send + Sync>;
 /// the API — calls fail and used to be read as $0, flip-flopping decisions run to
 /// run. A stagger keeps only a handful in flight, so rate limiting + retries hold.
 const DETAIL_STAGGER_MS: u64 = 100;
-
-/// Parse the leading `YYYY-MM-DD` of an API timestamp.
-pub fn parse_date(s: &str) -> Option<NaiveDate> {
-    NaiveDate::parse_from_str(s.get(..10)?, "%Y-%m-%d").ok()
-}
 
 /// A transfer that actually moved money. Everything else — pending, failed,
 /// bounced, cancelled — is an intention, not spend or income.

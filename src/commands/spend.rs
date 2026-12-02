@@ -4,8 +4,8 @@
 //! staying in your pods, not spend. Read-only. `--vs-budget` compares real monthly
 //! spend to the pod's declared amount (from its name).
 
-use chrono::{Duration, Utc};
 use colored::Colorize;
+use jiff::{Timestamp, ToSpan};
 use sequence_rs::model::account::{AccountSummary, AccountType};
 use sequence_rs::model::transaction::{CardTransactionSubtype, Transaction};
 use sequence_rs::model::transfer::{Transfer, TransferDirection, TransferStatus};
@@ -59,7 +59,7 @@ pub async fn run(
         .collect();
 
     // Both spend channels in the window, fanned out per pod (concurrent).
-    let from = (Utc::now() - Duration::days(days as i64)).to_rfc3339();
+    let from = (Timestamp::now() - (i64::from(days) * 24).hours()).to_string();
     let cref = &client;
     let fetched = futures::future::join_all(pods.iter().map(|a| {
         let pod_id = a.id.clone();
@@ -178,11 +178,8 @@ fn report_spend(spends: &[PodSpend], days: u32) {
 fn report_vs_budget(cfg: &Config, spends: &[PodSpend], days: u32) {
     // Paydays per month, from the discovered schedule (per-paycheck top-ups need it).
     let (sched, _) = cfg.pay_schedule();
-    let today = Utc::now().date_naive();
-    let ppm = sched
-        .paydays_in(today - Duration::days(30), today)
-        .len()
-        .max(1) as i64;
+    let today = crate::dates::today();
+    let ppm = sched.paydays_in(today - 30.days(), today).len().max(1) as i64;
 
     println!(
         "{}\n",

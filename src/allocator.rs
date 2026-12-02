@@ -5,12 +5,13 @@
 
 use std::collections::HashMap;
 
-use chrono::{Datelike, Duration, Months, NaiveDate};
+use jiff::civil::Date;
+use jiff::ToSpan;
 use serde::{Deserialize, Serialize};
 
 use crate::derive::Frequency;
 use crate::model::{Bill, Budget};
-use crate::schedule::{last_day_of_month, minus_one_month, next_due, PaySchedule};
+use crate::schedule::{next_due, PaySchedule};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlannedTransfer {
@@ -43,10 +44,10 @@ pub enum FundingStrategy {
 /// paycheck isn't banked on (pay can land late; you might not click a manual payment
 /// in time; an autopay can pull before the deposit clears), so a bill due on a payday
 /// must already be full from the prior payday.
-pub fn target_for(amount_cents: i64, due_day: u32, today: NaiveDate, sched: &PaySchedule) -> i64 {
+pub fn target_for(amount_cents: i64, due_day: u32, today: Date, sched: &PaySchedule) -> i64 {
     let due = next_due(due_day, today);
-    let window_start = minus_one_month(due);
-    let funding = sched.paydays_in(window_start + Duration::days(1), due - Duration::days(1));
+    // The window opens the previous time it was due.
+    let funding = sched.paydays_in(due - 1.month() + 1.day(), due - 1.day());
     let total = funding.len() as i64;
     if total == 0 {
         return amount_cents; // nothing lands before the due date — fund it fully now
@@ -57,7 +58,7 @@ pub fn target_for(amount_cents: i64, due_day: u32, today: NaiveDate, sched: &Pay
 
 /// What a bill should hold today — due-day bills accrue toward their date, no-due
 /// bills accumulate evenly over their frequency period. The one funding rule.
-pub fn bill_target(bill: &Bill, today: NaiveDate, sched: &PaySchedule) -> i64 {
+pub fn bill_target(bill: &Bill, today: Date, sched: &PaySchedule) -> i64 {
     match bill.due_day {
         Some(d) => target_for(bill.amount_cents, d, today, sched),
         None => match &bill.frequency {
@@ -75,14 +76,14 @@ pub fn bill_target(bill: &Bill, today: NaiveDate, sched: &PaySchedule) -> i64 {
 }
 
 /// Next drawdown occurrence on/after `today` (rolling the anchor forward by period).
-fn next_drawdown(anchor: NaiveDate, period_months: u32, today: NaiveDate) -> NaiveDate {
+fn next_drawdown(anchor: Date, period_months: u32, today: Date) -> Date {
     if period_months == 0 {
         return anchor;
     }
     let mut d = anchor;
     while d < today {
         d = d
-            .checked_add_months(Months::new(period_months))
+            .checked_add(i64::from(period_months).months())
             .unwrap_or(d);
     }
     d
@@ -91,16 +92,16 @@ fn next_drawdown(anchor: NaiveDate, period_months: u32, today: NaiveDate) -> Nai
 /// The paychecks in the current drawdown window: (total in the period, how many
 /// have occurred by `today`).
 fn drawdown_window(
-    anchor: NaiveDate,
+    anchor: Date,
     period_months: u32,
-    today: NaiveDate,
+    today: Date,
     sched: &PaySchedule,
 ) -> (i64, i64) {
     let next = next_drawdown(anchor, period_months, today);
     let prev = next
-        .checked_sub_months(Months::new(period_months))
+        .checked_sub(i64::from(period_months).months())
         .unwrap_or(next);
-    let funding = sched.paydays_in(prev + Duration::days(1), next);
+    let funding = sched.paydays_in(prev + 1.day(), next);
     let total = funding.len() as i64;
     let elapsed = funding.iter().filter(|&&pd| pd <= today).count() as i64;
     (total, elapsed)
@@ -111,9 +112,9 @@ fn drawdown_window(
 /// behind; the engine notes a shortfall instead and the user can top up.
 pub fn drawdown_slice(
     amount: i64,
-    anchor: NaiveDate,
+    anchor: Date,
     period_months: u32,
-    today: NaiveDate,
+    today: Date,
     sched: &PaySchedule,
 ) -> i64 {
     let (total, _) = drawdown_window(anchor, period_months, today, sched);
@@ -128,9 +129,9 @@ pub fn drawdown_slice(
 /// start — used only to report how far behind/ahead the pod is (not to fund it).
 pub fn drawdown_on_track(
     amount: i64,
-    anchor: NaiveDate,
+    anchor: Date,
     period_months: u32,
-    today: NaiveDate,
+    today: Date,
     sched: &PaySchedule,
 ) -> i64 {
     let (total, elapsed) = drawdown_window(anchor, period_months, today, sched);
@@ -140,13 +141,13 @@ pub fn drawdown_on_track(
     amount * elapsed / total
 }
 
-fn target_cents(bill: &Bill, today: NaiveDate, sched: &PaySchedule) -> i64 {
+fn target_cents(bill: &Bill, today: Date, sched: &PaySchedule) -> i64 {
     bill_target(bill, today, sched)
 }
 
 /// The date a bill is ordered by when rationing: its next due date, or the end of
 /// its frequency period for no-due bills.
-fn sort_due(bill: &Bill, today: NaiveDate) -> NaiveDate {
+fn sort_due(bill: &Bill, today: Date) -> Date {
     match bill.due_day {
         Some(d) => next_due(d, today),
         None => match &bill.frequency {
@@ -163,23 +164,14 @@ fn sort_due(bill: &Bill, today: NaiveDate) -> NaiveDate {
 }
 
 /// Calendar bounds of the current frequency period containing `today`.
-fn period_bounds(freq: &Frequency, today: NaiveDate) -> (NaiveDate, NaiveDate) {
+fn period_bounds(freq: &Frequency, today: Date) -> (Date, Date) {
     match freq {
-        Frequency::Month => (
-            NaiveDate::from_ymd_opt(today.year(), today.month(), 1).unwrap(),
-            last_day_of_month(today.year(), today.month()),
-        ),
+        Frequency::Month => (today.first_of_month(), today.last_of_month()),
         Frequency::Quarter => {
-            let qm = ((today.month() - 1) / 3) * 3 + 1;
-            (
-                NaiveDate::from_ymd_opt(today.year(), qm, 1).unwrap(),
-                last_day_of_month(today.year(), qm + 2),
-            )
+            let start = today.first_of_year() + ((today.month() - 1) / 3 * 3).months();
+            (start, (start + 2.months()).last_of_month())
         }
-        Frequency::Year => (
-            NaiveDate::from_ymd_opt(today.year(), 1, 1).unwrap(),
-            NaiveDate::from_ymd_opt(today.year(), 12, 31).unwrap(),
-        ),
+        Frequency::Year => (today.first_of_year(), today.last_of_year()),
         // Handled directly in bill_target/sort_due, not via calendar periods.
         Frequency::Paycheck | Frequency::Hold | Frequency::Drawdown { .. } => (today, today),
     }
@@ -190,7 +182,7 @@ fn period_bounds(freq: &Frequency, today: NaiveDate) -> (NaiveDate, NaiveDate) {
 pub fn target_accumulate(
     amount_cents: i64,
     freq: &Frequency,
-    today: NaiveDate,
+    today: Date,
     sched: &PaySchedule,
 ) -> i64 {
     let (start, end) = period_bounds(freq, today);
@@ -209,7 +201,7 @@ struct Item<'a> {
     current: i64,
     today_target: i64,
     full: i64,
-    due: NaiveDate,
+    due: Date,
     give: i64,
 }
 
@@ -220,7 +212,7 @@ struct Item<'a> {
 pub fn plan(
     budget: &Budget,
     balances: &HashMap<String, i64>,
-    today: NaiveDate,
+    today: Date,
     sched: &PaySchedule,
     strategy: FundingStrategy,
 ) -> Vec<PlannedTransfer> {
@@ -328,9 +320,7 @@ mod tests {
     use super::*;
     use crate::model::Category;
 
-    fn d(y: i32, m: u32, day: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(y, m, day).unwrap()
-    }
+    use jiff::civil::date as d;
 
     fn semi() -> PaySchedule {
         PaySchedule::SemiMonthly { days: vec![15, -1] }
@@ -393,7 +383,7 @@ mod tests {
     fn weekly_pay_spreads_a_bill_across_more_paydays() {
         // weekly pay: a bill due the 28th accrues across ~4 Fridays, not a hardcoded half
         let s = PaySchedule::Weekly {
-            weekday: chrono::Weekday::Fri,
+            anchor: d(2026, 5, 1), // a Friday
         };
         let b = bill("rent", 100_000, 28);
         // window Apr 28 -> May 28: Fridays May 1, 8, 15, 22; on May 2 one passed -> 25%

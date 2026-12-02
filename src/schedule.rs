@@ -3,78 +3,47 @@
 //! so downstream counts actual paydays. Weekend paydays shift EARLIER to the
 //! preceding Friday (paychecks never arrive later). Pure date math.
 
-use chrono::{Datelike, Duration, NaiveDate, Weekday};
+use jiff::civil::{Date, Weekday};
+use jiff::ToSpan;
 use serde::{Deserialize, Serialize};
 
-pub fn last_day_of_month(year: i32, month: u32) -> NaiveDate {
-    let (y, m) = if month == 12 {
-        (year + 1, 1)
+/// `day` of `month`'s month, clamped to its length (so `31` works in every
+/// month). `-1` means the last day. The one clamp used by all due-day/payday math.
+pub fn day_in_month(month: Date, day: i32) -> Date {
+    let last = month.last_of_month();
+    if day < 0 || day >= i32::from(last.day()) {
+        last
     } else {
-        (year, month + 1)
-    };
-    NaiveDate::from_ymd_opt(y, m, 1)
-        .unwrap()
-        .pred_opt()
-        .unwrap()
-}
-
-/// `day` of the given month, clamped to the month's length (so `31` works in
-/// every month). The one clamp used by all due-day/payday math.
-pub fn clamped_day(year: i32, month: u32, day: u32) -> NaiveDate {
-    let last = last_day_of_month(year, month).day();
-    NaiveDate::from_ymd_opt(year, month, day.min(last)).unwrap()
+        month.first_of_month() + (day - 1).days()
+    }
 }
 
 /// Next occurrence of `due_day` on or after `today`.
-pub fn next_due(due_day: u32, today: NaiveDate) -> NaiveDate {
-    let this = clamped_day(today.year(), today.month(), due_day);
+pub fn next_due(due_day: u32, today: Date) -> Date {
+    let this = day_in_month(today, due_day as i32);
     if this >= today {
         this
-    } else if today.month() == 12 {
-        clamped_day(today.year() + 1, 1, due_day)
     } else {
-        clamped_day(today.year(), today.month() + 1, due_day)
+        day_in_month(today.first_of_month() + 1.month(), due_day as i32)
     }
 }
 
 /// Most recent occurrence of `due_day` on or before `today`.
-pub fn most_recent_due(due_day: u32, today: NaiveDate) -> NaiveDate {
-    let this = clamped_day(today.year(), today.month(), due_day);
+pub fn most_recent_due(due_day: u32, today: Date) -> Date {
+    let this = day_in_month(today, due_day as i32);
     if this <= today {
         this
-    } else if today.month() == 1 {
-        clamped_day(today.year() - 1, 12, due_day)
     } else {
-        clamped_day(today.year(), today.month() - 1, due_day)
+        day_in_month(today.first_of_month() - 1.month(), due_day as i32)
     }
-}
-
-/// The same day one month earlier (clamped). The start of a monthly bill's
-/// accrual window — the previous time it was due.
-pub fn minus_one_month(d: NaiveDate) -> NaiveDate {
-    let (y, m) = if d.month() == 1 {
-        (d.year() - 1, 12)
-    } else {
-        (d.year(), d.month() - 1)
-    };
-    clamped_day(y, m, d.day())
 }
 
 /// Shift a weekend date back to the preceding Friday.
-fn shift_for_weekend(d: NaiveDate) -> NaiveDate {
+fn shift_for_weekend(d: Date) -> Date {
     match d.weekday() {
-        Weekday::Sat => d - Duration::days(1),
-        Weekday::Sun => d - Duration::days(2),
+        Weekday::Saturday => d - 1.day(),
+        Weekday::Sunday => d - 2.days(),
         _ => d,
-    }
-}
-
-/// A day of the month where `-1` means "the last day" (clamped to month length).
-fn resolve_month_day(year: i32, month: u32, day: i32) -> NaiveDate {
-    if day < 0 {
-        last_day_of_month(year, month)
-    } else {
-        clamped_day(year, month, day as u32)
     }
 }
 
@@ -88,9 +57,9 @@ pub enum PaySchedule {
     /// One fixed day of each month (`-1` = last day).
     Monthly { day: i32 },
     /// Every 14 days from an anchor payday.
-    Biweekly { anchor: NaiveDate },
-    /// A fixed weekday, every week.
-    Weekly { weekday: Weekday },
+    Biweekly { anchor: Date },
+    /// Every 7 days from an anchor payday (the anchor fixes the weekday).
+    Weekly { anchor: Date },
     /// No detectable cadence — cannot be scheduled against.
     Irregular,
 }
@@ -104,63 +73,16 @@ impl Default for PaySchedule {
 impl PaySchedule {
     /// Every payday in the inclusive range `[from, to]`, weekend-shifted to
     /// Friday, ascending. `Irregular` yields none.
-    pub fn paydays_in(&self, from: NaiveDate, to: NaiveDate) -> Vec<NaiveDate> {
+    pub fn paydays_in(&self, from: Date, to: Date) -> Vec<Date> {
         if to < from {
             return Vec::new();
         }
         let mut out = Vec::new();
         match self {
-            PaySchedule::SemiMonthly { days } => {
-                let (mut y, mut m) = (from.year(), from.month());
-                loop {
-                    for &day in days {
-                        let pd = shift_for_weekend(resolve_month_day(y, m, day));
-                        if pd >= from && pd <= to {
-                            out.push(pd);
-                        }
-                    }
-                    if (y, m) == (to.year(), to.month()) {
-                        break;
-                    }
-                    (y, m) = next_month(y, m);
-                }
-            }
-            PaySchedule::Monthly { day } => {
-                let (mut y, mut m) = (from.year(), from.month());
-                loop {
-                    let pd = shift_for_weekend(resolve_month_day(y, m, *day));
-                    if pd >= from && pd <= to {
-                        out.push(pd);
-                    }
-                    if (y, m) == (to.year(), to.month()) {
-                        break;
-                    }
-                    (y, m) = next_month(y, m);
-                }
-            }
-            PaySchedule::Biweekly { anchor } => {
-                // Step back to the first payday on/before `from`, then forward.
-                let days_off = (from - *anchor).num_days();
-                let back = days_off.div_euclid(14) * 14;
-                let mut pd = *anchor + Duration::days(back);
-                while pd < from {
-                    pd += Duration::days(14);
-                }
-                while pd <= to {
-                    out.push(shift_for_weekend(pd));
-                    pd += Duration::days(14);
-                }
-            }
-            PaySchedule::Weekly { weekday } => {
-                let mut pd = from;
-                while pd.weekday() != *weekday {
-                    pd += Duration::days(1);
-                }
-                while pd <= to {
-                    out.push(shift_for_weekend(pd));
-                    pd += Duration::days(7);
-                }
-            }
+            PaySchedule::SemiMonthly { days } => monthly(days, from, to, &mut out),
+            PaySchedule::Monthly { day } => monthly(&[*day], from, to, &mut out),
+            PaySchedule::Biweekly { anchor } => every(*anchor, 14, from, to, &mut out),
+            PaySchedule::Weekly { anchor } => every(*anchor, 7, from, to, &mut out),
             PaySchedule::Irregular => {}
         }
         out.sort();
@@ -168,10 +90,10 @@ impl PaySchedule {
     }
 
     /// The `n` most recent paydays strictly before `before`, newest first.
-    pub fn paydays_before(&self, before: NaiveDate, n: usize) -> Vec<NaiveDate> {
+    pub fn paydays_before(&self, before: Date, n: usize) -> Vec<Date> {
         // 400 days back covers `n` for any cadence down to weekly.
-        let from = before - Duration::days(400);
-        let mut found: Vec<NaiveDate> = self
+        let from = before - 400.days();
+        let mut found: Vec<Date> = self
             .paydays_in(from, before)
             .into_iter()
             .filter(|d| *d < before)
@@ -182,16 +104,35 @@ impl PaySchedule {
     }
 
     /// Count scheduled paydays in the inclusive range `[from, to]`.
-    pub fn paydays_through(&self, from: NaiveDate, to: NaiveDate) -> u32 {
+    pub fn paydays_through(&self, from: Date, to: Date) -> u32 {
         self.paydays_in(from, to).len() as u32
     }
 }
 
-fn next_month(y: i32, m: u32) -> (i32, u32) {
-    if m == 12 {
-        (y + 1, 1)
-    } else {
-        (y, m + 1)
+/// Paydays on fixed days of each month, kept when the shifted date is in `[from, to]`.
+fn monthly(days: &[i32], from: Date, to: Date, out: &mut Vec<Date>) {
+    let mut month = from.first_of_month();
+    while month <= to {
+        for &day in days {
+            let pd = shift_for_weekend(day_in_month(month, day));
+            if pd >= from && pd <= to {
+                out.push(pd);
+            }
+        }
+        month += 1.month();
+    }
+}
+
+/// Paydays every `step` days from `anchor` whose nominal date is in `[from, to]`.
+fn every(anchor: Date, step: i32, from: Date, to: Date, out: &mut Vec<Date>) {
+    let back = (from - anchor).get_days().div_euclid(step) * step;
+    let mut pd = anchor + back.days();
+    if pd < from {
+        pd += step.days();
+    }
+    while pd <= to {
+        out.push(shift_for_weekend(pd));
+        pd += step.days();
     }
 }
 
@@ -199,19 +140,17 @@ fn next_month(y: i32, m: u32) -> (i32, u32) {
 mod tests {
     use super::*;
 
-    fn d(y: i32, m: u32, day: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(y, m, day).unwrap()
-    }
+    use jiff::civil::date as d;
 
     fn semi() -> PaySchedule {
         PaySchedule::SemiMonthly { days: vec![15, -1] }
     }
 
     #[test]
-    fn last_day_handles_month_lengths() {
-        assert_eq!(last_day_of_month(2026, 2), d(2026, 2, 28));
-        assert_eq!(last_day_of_month(2026, 4), d(2026, 4, 30));
-        assert_eq!(last_day_of_month(2026, 12), d(2026, 12, 31));
+    fn day_in_month_clamps_to_month_length() {
+        assert_eq!(day_in_month(d(2026, 2, 10), 31), d(2026, 2, 28));
+        assert_eq!(day_in_month(d(2026, 4, 10), -1), d(2026, 4, 30));
+        assert_eq!(day_in_month(d(2026, 12, 10), 15), d(2026, 12, 15));
     }
 
     #[test]
@@ -264,7 +203,7 @@ mod tests {
     #[test]
     fn weekly_hits_one_weekday() {
         let s = PaySchedule::Weekly {
-            weekday: Weekday::Fri,
+            anchor: d(2026, 1, 2), // a Friday
         };
         let count = s.paydays_through(d(2026, 1, 1), d(2026, 1, 31));
         assert_eq!(count, 5); // five Fridays in Jan 2026

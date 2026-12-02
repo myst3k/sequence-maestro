@@ -7,7 +7,7 @@ license = "MIT OR Apache-2.0"
 
 [dependencies]
 sequence-rs = { git = "https://github.com/myst3k/sequence-rs" }
-chrono = { version = "0.4", features = ["serde"] }
+jiff = { version = "1", features = ["serde"] }
 tokio = { version = "1", features = ["full"] }
 envconfig = "0.10"
 dotenvy = "0.15"

@@ -64,7 +64,7 @@ enum Command {
         deposit: f64,
         /// The date the paycheck lands, `YYYY-MM-DD`
         #[arg(long)]
-        date: chrono::NaiveDate,
+        date: jiff::civil::Date,
     },
     /// Actual spend per pod — card purchases + ACH payments
     Spend {

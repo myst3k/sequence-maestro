@@ -8,11 +8,13 @@
 
 use crate::allocator::FundingStrategy;
 use crate::config::Config;
+use crate::dates;
 use crate::fetch;
 use crate::money::dollars;
-use crate::schedule::{last_day_of_month, PaySchedule};
+use crate::schedule::PaySchedule;
 use crate::state::{Classification, IncomeSource, PoolRef, State};
-use chrono::{Datelike, NaiveDate, Utc, Weekday};
+use jiff::civil::Date;
+use jiff::ToSpan;
 use sequence_rs::model::account::AccountType;
 use sequence_rs::model::transfer::{TransferDirection, TransferParticipantType};
 
@@ -43,9 +45,8 @@ fn mode(xs: &[i64]) -> Option<i64> {
 }
 
 /// A day in the last 3 days of its month is treated as "last day" (-1).
-fn month_day_token(d: NaiveDate) -> i64 {
-    let last = last_day_of_month(d.year(), d.month());
-    if (last.day() - d.day()) <= 2 {
+fn month_day_token(d: Date) -> i64 {
+    if (d.days_in_month() - d.day()) <= 2 {
         -1
     } else {
         d.day() as i64
@@ -78,12 +79,15 @@ fn cluster_days(tokens: &[i64]) -> Vec<(i32, usize)> {
 
 /// Detect a cadence from deposit dates (ascending). Returns the schedule and
 /// classification; `None`/`Irregular` when there's no clear rhythm.
-fn detect(dates: &[NaiveDate]) -> (Option<PaySchedule>, Classification) {
+fn detect(dates: &[Date]) -> (Option<PaySchedule>, Classification) {
     if dates.len() < 3 {
         return (None, Classification::Irregular);
     }
     let n = dates.len();
-    let gaps: Vec<i64> = dates.windows(2).map(|w| (w[1] - w[0]).num_days()).collect();
+    let gaps: Vec<i64> = dates
+        .windows(2)
+        .map(|w| i64::from((w[1] - w[0]).get_days()))
+        .collect();
     let avg = gaps.iter().sum::<i64>() as f64 / gaps.len() as f64;
     let var = gaps.iter().map(|&g| (g as f64 - avg).powi(2)).sum::<f64>() / gaps.len() as f64;
     let cv = if avg > 0.0 {
@@ -101,16 +105,15 @@ fn detect(dates: &[NaiveDate]) -> (Option<PaySchedule>, Classification) {
     let clusters = cluster_days(&tokens);
 
     let sched = if avg <= 9.0 {
-        let wd = mode(
-            &dates
-                .iter()
-                .map(|d| d.weekday().num_days_from_monday() as i64)
-                .collect::<Vec<_>>(),
-        )
-        .unwrap_or(4);
-        PaySchedule::Weekly {
-            weekday: weekday_from(wd),
-        }
+        let offset = |d: &Date| i64::from(d.weekday().to_monday_zero_offset());
+        let wd = mode(&dates.iter().map(offset).collect::<Vec<_>>());
+        // The latest payday on the usual weekday anchors the cadence.
+        let anchor = dates
+            .iter()
+            .rev()
+            .find(|d| Some(offset(d)) == wd)
+            .unwrap_or_else(|| dates.last().unwrap());
+        PaySchedule::Weekly { anchor: *anchor }
     } else if avg <= 20.0 {
         // Semi-monthly sticks to <=2 day-anchors; biweekly drifts through the month
         let covered: usize = clusters.iter().take(2).map(|&(_, c)| c).sum();
@@ -133,22 +136,10 @@ fn detect(dates: &[NaiveDate]) -> (Option<PaySchedule>, Classification) {
     (Some(sched), Classification::Regular)
 }
 
-fn weekday_from(n: i64) -> Weekday {
-    match n {
-        0 => Weekday::Mon,
-        1 => Weekday::Tue,
-        2 => Weekday::Wed,
-        3 => Weekday::Thu,
-        4 => Weekday::Fri,
-        5 => Weekday::Sat,
-        _ => Weekday::Sun,
-    }
-}
-
 pub async fn run(cfg: &Config) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let client = cfg.client();
-    let today = Utc::now().date_naive();
-    let cutoff = today - chrono::Duration::days(730); // ~2 years for cadence
+    let today = dates::today();
+    let cutoff = today - 730.days(); // ~2 years for cadence
 
     let accounts = fetch::accounts(&client).await?;
 
@@ -183,16 +174,16 @@ pub async fn run(cfg: &Config) -> Result<(), Box<dyn std::error::Error + Send + 
         }
 
         // Settled deposits only, within the cadence window, ascending by date.
-        let mut deposits: Vec<(NaiveDate, i64)> = transfers
+        let mut deposits: Vec<(Date, i64)> = transfers
             .iter()
             .filter(|t| t.direction == TransferDirection::MoneyIn && fetch::settled(t))
-            .filter_map(|t| fetch::parse_date(&t.created_at).map(|d| (d, t.amount_in_cents)))
+            .filter_map(|t| dates::utc_date(&t.created_at).map(|d| (d, t.amount_in_cents)))
             .filter(|(d, _)| *d >= cutoff)
             .collect();
         deposits.sort_by_key(|(d, _)| *d);
 
-        let dates: Vec<NaiveDate> = deposits.iter().map(|(d, _)| *d).collect();
-        let (schedule, classification) = detect(&dates);
+        let paydays: Vec<Date> = deposits.iter().map(|(d, _)| *d).collect();
+        let (schedule, classification) = detect(&paydays);
 
         // Median of the most recent 12 deposits (reflects raises), regular only
         let typical = if classification == Classification::Regular {
@@ -205,7 +196,7 @@ pub async fn run(cfg: &Config) -> Result<(), Box<dyn std::error::Error + Send + 
         println!(
             "{:<24} {:>3} deposits  ->  {}  {}",
             s.name.chars().take(24).collect::<String>(),
-            dates.len(),
+            paydays.len(),
             match &schedule {
                 Some(sc) => format!("{sc:?}"),
                 None => "IRREGULAR".into(),

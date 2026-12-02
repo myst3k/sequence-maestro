@@ -10,7 +10,6 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use chrono::Utc;
 use sequence_rs::model::account::AccountType;
 use sequence_rs::model::transfer::TransferDirection;
 use serde::Serialize;
@@ -36,7 +35,7 @@ struct CycleSummary {
 
 fn summarize(report: &Report) -> CycleSummary {
     CycleSummary {
-        ran_at: Utc::now().to_rfc3339(),
+        ran_at: jiff::Timestamp::now().to_string(),
         executed: report.executed,
         pool_balance_cents: report.pool_balance,
         total_need_cents: report.lines.iter().map(|l| l.need).sum(),

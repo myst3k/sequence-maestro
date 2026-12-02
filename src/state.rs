@@ -4,7 +4,7 @@
 
 use std::io;
 
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
 use crate::allocator::FundingStrategy;
@@ -12,7 +12,7 @@ use crate::schedule::PaySchedule;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct State {
-    pub discovered_at: NaiveDate,
+    pub discovered_at: Date,
     /// The canonical funding rhythm the allocator counts against.
     pub pay_schedule: PaySchedule,
     /// How to ration the pool on a short month (chosen at onboarding).

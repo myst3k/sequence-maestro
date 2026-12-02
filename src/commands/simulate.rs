@@ -11,7 +11,7 @@ use crate::money::dollars;
 pub async fn run(
     cfg: &Config,
     deposit_dollars: f64,
-    date: chrono::NaiveDate,
+    date: jiff::civil::Date,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let deposit_cents = (deposit_dollars * 100.0).round() as i64;
     let report = assess_with(
