@@ -9,13 +9,13 @@ license = "MIT OR Apache-2.0"
 sequence-rs = { git = "https://github.com/myst3k/sequence-rs" }
 jiff = { version = "1", features = ["serde"] }
 tokio = { version = "1", features = ["full"] }
-envconfig = "0.10"
+envconfig = "0.11"
 dotenvy = "0.15"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 futures = "0.3"
 clap = { version = "4", features = ["derive"] }
-axum = "0.7"
+axum = "0.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-colored = "2"
+colored = "3"
